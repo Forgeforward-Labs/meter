@@ -1,0 +1,242 @@
+import { randomUUID } from 'node:crypto'
+import { MeterError, verifyCommitment, type Price, type SessionView } from '@meter/protocol'
+import type { ChannelAdapter } from './channel/types'
+import type { Logger } from './logger'
+import type { SessionRow, Store } from './store'
+import type { ModelConfig } from './config'
+
+/** In-memory view of one open session. The store is the source of truth across restarts. */
+export class SessionRuntime {
+  U: bigint
+  S: bigint
+  readonly D: bigint
+  lastSignature: string | null
+  status: SessionRow['status']
+  activeStreams = 0
+  lastActivity: number
+  private waiters = new Set<() => void>()
+  private chain: Promise<unknown> = Promise.resolve()
+
+  constructor(readonly row: SessionRow, readonly prices: Map<string, Price>) {
+    this.U = BigInt(row.consumed)
+    this.S = BigInt(row.signed)
+    this.D = BigInt(row.deposit)
+    this.lastSignature = row.last_signature
+    this.status = row.status
+    this.lastActivity = row.last_activity_at
+  }
+
+  get id(): string {
+    return this.row.id
+  }
+
+  /** Serialize commitment and close handling per session. */
+  exclusive<T>(fn: () => Promise<T>): Promise<T> {
+    const next = this.chain.then(fn, fn)
+    this.chain = next.catch(() => undefined)
+    return next
+  }
+
+  /** Resolves true when S rises (or the session state changes), false after `ms`. */
+  waitForPayment(ms: number, signal?: AbortSignal): Promise<boolean> {
+    return new Promise((resolve) => {
+      const done = (v: boolean) => {
+        clearTimeout(t)
+        this.waiters.delete(wake)
+        signal?.removeEventListener('abort', onAbort)
+        resolve(v)
+      }
+      const wake = () => done(true)
+      const onAbort = () => done(false)
+      const t = setTimeout(() => done(false), ms)
+      this.waiters.add(wake)
+      signal?.addEventListener('abort', onAbort, { once: true })
+    })
+  }
+
+  notify(): void {
+    for (const w of [...this.waiters]) w()
+  }
+}
+
+export interface SessionManagerDeps {
+  store: Store
+  channels: ChannelAdapter
+  log: Logger
+  payee: string
+  token: string
+  minDeposit: bigint
+  /** reject channels whose refund waiting period is shorter (ledgers) */
+  minRefundWait?: number
+  models: ModelConfig[]
+  now?: () => number
+}
+
+export class SessionManager {
+  private live = new Map<string, SessionRuntime>()
+  private readonly now: () => number
+
+  constructor(private readonly d: SessionManagerDeps) {
+    this.now = d.now ?? Date.now
+  }
+
+  /** Register a channel the client deployed, after checking it on-chain (GW-3). */
+  async open(channel: string, commitmentKey: string): Promise<SessionRuntime> {
+    const existing = this.d.store.getSessionByChannel(channel)
+    if (existing) {
+      if (existing.status !== 'open') throw new MeterError('session_closing', 'channel already settled')
+      return this.get(existing.id)
+    }
+    let info
+    try {
+      info = await this.d.channels.read(channel)
+    } catch (e) {
+      throw new MeterError('channel_mismatch', `cannot read channel: ${(e as Error).message}`)
+    }
+    if (info.recipient !== this.d.payee) throw new MeterError('channel_mismatch', 'channel recipient is not this gateway')
+    if (info.token !== this.d.token) throw new MeterError('channel_mismatch', 'channel token differs from the gateway token')
+    if (info.commitmentKey !== null && info.commitmentKey !== commitmentKey) throw new MeterError('channel_mismatch', 'commitment key differs from the channel')
+    if (info.refundWaitingPeriod !== null && info.refundWaitingPeriod < (this.d.minRefundWait ?? 0)) {
+      throw new MeterError('channel_mismatch', `refund waiting period ${info.refundWaitingPeriod} < ${this.d.minRefundWait} ledgers`)
+    }
+    if (info.closing) throw new MeterError('channel_mismatch', 'channel is closing')
+    if (info.balance < this.d.minDeposit) throw new MeterError('deposit_too_low', `deposit ${info.balance} < minDeposit ${this.d.minDeposit}`)
+
+    const prices = Object.fromEntries(this.d.models.map((m) => [m.id, { in1k: m.priceIn1k.toString(), out1k: m.priceOut1k.toString() }]))
+    const t = this.now()
+    const row: SessionRow = {
+      id: `ses_${randomUUID().replace(/-/g, '')}`,
+      channel,
+      funder: info.funder,
+      commitment_pubkey: commitmentKey,
+      token: info.token,
+      deposit: info.balance.toString(),
+      consumed: '0',
+      signed: '0',
+      last_signature: null,
+      status: 'open',
+      prices: JSON.stringify(prices),
+      created_at: t,
+      last_activity_at: t,
+      close_tx: null,
+      paid: null,
+      refunded: null,
+    }
+    this.d.store.insertSession(row)
+    this.d.log.info({ session: row.id, channel, deposit: row.deposit }, 'session opened')
+    return this.get(row.id)
+  }
+
+  get(id: string): SessionRuntime {
+    const hit = this.live.get(id)
+    if (hit) return hit
+    const row = this.d.store.getSession(id)
+    if (!row) throw new MeterError('session_not_found', 'unknown session')
+    const parsed = JSON.parse(row.prices) as Record<string, { in1k: string; out1k: string }>
+    const prices = new Map(Object.entries(parsed).map(([k, v]) => [k, { in1k: BigInt(v.in1k), out1k: BigInt(v.out1k) }]))
+    const rt = new SessionRuntime(row, prices)
+    this.live.set(id, rt)
+    return rt
+  }
+
+  view(rt: SessionRuntime): SessionView {
+    const row = this.d.store.getSession(rt.id)!
+    return {
+      sessionId: rt.id,
+      channel: row.channel,
+      funder: row.funder,
+      deposit: rt.D.toString(),
+      consumed: rt.U.toString(),
+      signed: rt.S.toString(),
+      status: rt.status,
+      requests: this.d.store.countRequests(rt.id),
+      closeTx: row.close_tx,
+      paid: row.paid,
+      refunded: row.refunded,
+    }
+  }
+
+  touch(rt: SessionRuntime): void {
+    rt.lastActivity = this.now()
+  }
+
+  persistConsumed(rt: SessionRuntime): void {
+    this.d.store.updateConsumed(rt.id, rt.U, this.now())
+  }
+
+  /** Verify and persist a cumulative commitment, then raise S (GW-6, GW-8). */
+  commit(rt: SessionRuntime, amount: bigint, signatureHex: string): Promise<{ signed: bigint; consumed: bigint }> {
+    return rt.exclusive(async () => {
+      if (rt.status !== 'open') throw new MeterError('session_closing', 'session is closing')
+      if (amount <= rt.S) throw new MeterError('commitment_not_increasing', `amount ${amount} is not above signed ${rt.S}`)
+      if (amount > rt.D) throw new MeterError('commitment_exceeds_deposit', `amount ${amount} exceeds deposit ${rt.D}`)
+      let bytes: Uint8Array
+      try {
+        bytes = await this.d.channels.commitmentBytes(rt.row.channel, amount)
+      } catch (e) {
+        throw new MeterError('commitment_invalid', `simulation failed: ${(e as Error).message}`)
+      }
+      if (!verifyCommitment(rt.row.commitment_pubkey, bytes, signatureHex)) {
+        throw new MeterError('commitment_invalid', 'bad signature')
+      }
+      const t = this.now()
+      this.d.store.saveCommitment(rt.id, amount, signatureHex.toLowerCase(), t)
+      rt.S = amount
+      rt.lastSignature = signatureHex.toLowerCase()
+      rt.lastActivity = t
+      rt.notify()
+      this.d.log.debug({ session: rt.id, signed: amount.toString(), consumed: rt.U.toString() }, 'commitment accepted')
+      return { signed: rt.S, consumed: rt.U }
+    })
+  }
+
+  /** Settle on-chain with the highest commitment (GW-9). */
+  close(rt: SessionRuntime): Promise<{ txHash: string | null; paid: bigint; refunded: bigint }> {
+    return rt.exclusive(async () => {
+      if (rt.status === 'closed') {
+        const row = this.d.store.getSession(rt.id)!
+        return { txHash: row.close_tx, paid: BigInt(row.paid ?? '0'), refunded: BigInt(row.refunded ?? '0') }
+      }
+      rt.status = 'closing'
+      this.d.store.setStatus(rt.id, 'closing')
+      rt.notify() // release paused streams so they end
+      const unpaid = rt.U - rt.S
+      if (unpaid > 0n) this.d.log.warn({ session: rt.id, unpaid: unpaid.toString() }, 'closing with unpaid consumption (bounded by W)')
+      let txHash: string | null = null
+      if (rt.S > 0n && rt.lastSignature) {
+        try {
+          txHash = await this.d.channels.close(rt.row.channel, rt.S, rt.lastSignature)
+        } catch (e) {
+          rt.status = 'open'
+          this.d.store.setStatus(rt.id, 'open')
+          this.d.log.error({ session: rt.id, err: (e as Error).message }, 'close failed')
+          throw new MeterError('settlement_failed', `close failed: ${(e as Error).message}`)
+        }
+      }
+      // With S = 0 there is nothing to claim; the funder recovers the deposit through the contract's refund path.
+      const paid = rt.S
+      const refunded = rt.D - rt.S
+      rt.status = 'closed'
+      this.d.store.markClosed(rt.id, txHash, paid, refunded)
+      this.d.log.info({ session: rt.id, txHash, paid: paid.toString(), refunded: refunded.toString() }, 'session closed')
+      return { txHash, paid, refunded }
+    })
+  }
+
+  /** Close sessions idle for longer than `idleMs` with no stream in flight. */
+  async closeIdle(idleMs: number): Promise<number> {
+    let n = 0
+    for (const row of this.d.store.listOpenSessions()) {
+      const rt = this.get(row.id)
+      if (rt.status !== 'open' || rt.activeStreams > 0) continue
+      if (this.now() - rt.lastActivity < idleMs) continue
+      try {
+        await this.close(rt)
+        n++
+      } catch {
+        /* logged in close(); retried next sweep */
+      }
+    }
+    return n
+  }
+}

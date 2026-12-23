@@ -1,0 +1,8 @@
+export { createApp, type AppDeps } from './app'
+export { Store } from './store'
+export { LocalChannelAdapter } from './channel/local'
+export { StellarChannelAdapter } from './channel/stellar'
+export { MockBackend } from './backends/mock'
+export { OpenAICompatibleBackend } from './backends/openai'
+export { ConfigSchema, loadConfig, loadModels, DEFAULT_MODELS, type Config, type ModelConfig } from './config'
+export { createLogger } from './logger'

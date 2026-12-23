@@ -1,0 +1,29 @@
+{
+  "name": "meter",
+  "private": true,
+  "type": "module",
+  "license": "MIT",
+  "packageManager": "pnpm@9.15.0",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "dev": "pnpm -r --parallel --filter @meter/gateway --filter @meter/web dev",
+    "gateway": "pnpm --filter @meter/gateway dev",
+    "web": "pnpm --filter @meter/web dev",
+    "typecheck": "pnpm -r typecheck",
+    "lint": "oxlint apps packages examples scripts",
+    "test": "pnpm -r test",
+    "build": "pnpm --filter @meter/web build",
+    "demo:agent": "tsx examples/agent.ts",
+    "testnet:setup": "tsx scripts/testnet-setup.ts",
+    "e2e:testnet": "tsx scripts/e2e-testnet.ts"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "oxlint": "^1.97.0",
+    "tsx": "^4.23.16",
+    "typescript": "~7.0.2",
+    "vitest": "^5.1.2"
+  }
+}

@@ -1,0 +1,95 @@
+/**
+ * End-to-end on Stellar testnet (pnpm e2e:testnet):
+ * deploy a one-way-channel with a deposit, 3 metered completions through the
+ * official OpenAI SDK (2 streamed, 1 not), close, and assert the result on-chain.
+ * Needs `pnpm testnet:setup` first. The gateway runs in-process with the real
+ * Stellar channel adapter; only the model is mocked.
+ */
+import { mkdtempSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import OpenAI from 'openai'
+import { Address, Keypair, rpc, scValToNative, Contract, TransactionBuilder, Account } from '@stellar/stellar-sdk'
+import { getChannelState } from '@stellar/mpp/channel/server'
+import { ConfigSchema, DEFAULT_MODELS, MockBackend, StellarChannelAdapter, Store, createApp, createLogger } from '@meter/gateway'
+import { NETWORK_PASSPHRASE, fromBaseUnits } from '@meter/protocol'
+import { DEFAULT_RPC, MeterClient, stellarChannelOpener, withRetry } from '@meter/sdk'
+import { explorer, readEnv } from './env'
+
+const env = readEnv()
+for (const k of ['GATEWAY_PUBLIC_KEY', 'GATEWAY_SECRET_KEY', 'AGENT_SECRET_KEY', 'CHANNEL_WASM_HASH']) {
+  if (!env[k]) throw new Error(`${k} missing: run pnpm testnet:setup`)
+}
+const cfg = ConfigSchema.parse({ ...env, CHANNEL_MODE: 'stellar', MOCK_TOKEN_MS: '5', LOG_LEVEL: 'warn', DB_PATH: join(mkdtempSync(join(tmpdir(), 'meter-e2e-')), 'meter.db') })
+const rpcUrl = cfg.RPC_URL ?? DEFAULT_RPC[cfg.NETWORK]
+const server = new rpc.Server(rpcUrl)
+const agent = Keypair.fromSecret(env.AGENT_SECRET_KEY!)
+
+async function tokenBalance(holder: string): Promise<bigint> {
+  const tx = new TransactionBuilder(new Account(agent.publicKey(), '0'), { fee: '100', networkPassphrase: NETWORK_PASSPHRASE[cfg.NETWORK] })
+    .addOperation(new Contract(cfg.TOKEN_CONTRACT).call('balance', new Address(holder).toScVal()))
+    .setTimeout(30)
+    .build()
+  const sim = await withRetry(() => server.simulateTransaction(tx))
+  if (!rpc.Api.isSimulationSuccess(sim) || !sim.result) throw new Error('balance simulation failed')
+  return BigInt(scValToNative(sim.result.retval) as bigint)
+}
+
+const channels = new StellarChannelAdapter({ network: cfg.NETWORK, rpcUrl, gatewaySecret: cfg.GATEWAY_SECRET_KEY!, wasmHash: cfg.CHANNEL_WASM_HASH ?? null })
+const store = new Store(cfg.DB_PATH)
+const { app } = createApp({ cfg, models: DEFAULT_MODELS, store, channels, backend: new MockBackend(cfg.MOCK_TOKEN_MS), log: createLogger('warn'), payee: cfg.GATEWAY_PUBLIC_KEY! })
+const GW = 'http://meter.local'
+const inproc = (async (input: RequestInfo | URL, init?: RequestInit) => app.fetch(new Request(input, init))) as typeof fetch
+
+const DEPOSIT = 20_000_000n // 2 XLM
+const errors: Error[] = []
+const meter = new MeterClient({
+  gatewayUrl: GW,
+  fetch: inproc,
+  opener: stellarChannelOpener({ funder: agent, network: cfg.NETWORK, rpcUrl, refundWaitingPeriod: 17_280 }),
+  guard: { budget: DEPOSIT, maxPriceOut1k: 50_000n, payees: [cfg.GATEWAY_PUBLIC_KEY!] },
+  onError: (e) => errors.push(e),
+})
+
+const t0 = Date.now()
+const gwBefore = await tokenBalance(cfg.GATEWAY_PUBLIC_KEY!)
+const l = await meter.openSession({ deposit: DEPOSIT })
+console.log(`deploy  ${explorer('tx', l.deployTx)}`)
+console.log(`channel ${explorer('contract', l.channel)}`)
+const opened = await getChannelState({ channel: l.channel, network: cfg.NETWORK, rpcUrl })
+if (opened.balance !== DEPOSIT) throw new Error(`channel balance ${opened.balance} != deposit ${DEPOSIT}`)
+
+const ai = new OpenAI({ baseURL: `${GW}/v1`, apiKey: 'none', fetch: meter.fetch, maxRetries: 0 })
+const model = DEFAULT_MODELS[0]!.id
+for (const [i, q] of ['What is a payment channel?', 'How much does it cost?', 'Why Stellar?'].entries()) {
+  const tq = Date.now()
+  if (i === 1) {
+    const r = await ai.chat.completions.create({ model, messages: [{ role: 'user', content: q }] })
+    console.log(`#${i + 1} non-stream · ${r.usage?.completion_tokens} tokens`)
+  } else {
+    const s = await ai.chat.completions.create({ model, stream: true, messages: [{ role: 'user', content: q }] })
+    let n = 0
+    for await (const c of s) n += c.choices[0]?.delta?.content ? 1 : 0
+    console.log(`#${i + 1} stream · ${n} chunks`)
+  }
+  console.log(`   U=${l.U} S=${l.S} · ${Date.now() - tq} ms`)
+}
+
+const settled = await meter.closeSession()
+console.log(`close   ${explorer('tx', settled.txHash ?? 'none')}`)
+
+const closed = await getChannelState({ channel: l.channel, network: cfg.NETWORK, rpcUrl })
+const gwAfter = await tokenBalance(cfg.GATEWAY_PUBLIC_KEY!)
+const checks: [string, boolean][] = [
+  ['no client errors', errors.length === 0],
+  ['paid = U (every answer fully signed)', settled.paid === l.U],
+  ['refund = D - paid', settled.refunded === DEPOSIT - settled.paid],
+  ['channel balance on-chain is 0 after close', closed.balance === 0n],
+  // gateway also paid the close tx fee in XLM, so its XLM balance rises by paid minus the fee
+  ['gateway received paid minus close fee', gwAfter - gwBefore <= settled.paid && gwAfter - gwBefore > settled.paid - 10_000_000n],
+]
+for (const [name, ok] of checks) console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}`)
+console.log(`\npaid ${fromBaseUnits(settled.paid)} XLM · refunded ${fromBaseUnits(settled.refunded)} XLM · 2 transactions · ${((Date.now() - t0) / 1000).toFixed(1)} s`)
+if (errors.length) console.error(errors)
+store.close()
+process.exit(checks.every(([, ok]) => ok) ? 0 : 1)

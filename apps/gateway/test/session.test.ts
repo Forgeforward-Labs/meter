@@ -1,0 +1,263 @@
+import { describe, expect, it } from 'vitest'
+import OpenAI from 'openai'
+import { Keypair } from '@stellar/stellar-sdk'
+import { costOf, countPromptTokens, signCommitment } from '@meter/protocol'
+import { OverReportError, PayeeNotAllowedError, PriceTooHighError, BudgetExceededError } from '@meter/sdk'
+import { mockAnswer } from '../src/backends/mock'
+import { Store } from '../src/store'
+import { GW, MODEL, makeClient, makeGateway } from './harness'
+import type { Backend } from '../src/backends/types'
+
+const D = 10_000_000n // 1 XLM
+
+function openai(client: ReturnType<typeof makeClient>) {
+  return new OpenAI({ baseURL: `${GW}/v1`, apiKey: 'unused', fetch: client.fetch, maxRetries: 0 })
+}
+
+describe('full metered session', () => {
+  it('streams through the official OpenAI SDK, meters exactly, settles with two transactions', async () => {
+    const gw = makeGateway({ WINDOW_TOKENS: '256', METER_INTERVAL: '32' })
+    const client = makeClient(gw)
+    const ledger = await client.openSession({ deposit: D })
+    const ai = openai(client)
+
+    let expectedU = 0n
+    for (const q of ['what is a channel?', 'how much does it cost?', 'tell me about stellar']) {
+      const stream = await ai.chat.completions.create({ model: MODEL, stream: true, messages: [{ role: 'user', content: q }] })
+      let text = ''
+      let finish: string | null = null
+      for await (const chunk of stream) {
+        text += chunk.choices[0]?.delta?.content ?? ''
+        finish = chunk.choices[0]?.finish_reason ?? finish
+      }
+      expect(text).toBe(mockAnswer(q))
+      expect(finish).toBe('stop')
+      expectedU += costOf(countPromptTokens([{ role: 'user', content: q }]), 5_000n)
+    }
+    const view = gw.mgr.view(gw.mgr.get(ledger.sessionId))
+    expect(BigInt(view.consumed)).toBe(ledger.U)
+    expect(view.requests).toBe(3)
+    // GW-4: U is exactly prompt + completion cost of what was delivered
+    const rows = gw.store.db.prepare('SELECT * FROM requests').all() as { prompt_tokens: number; completion_tokens: number; cost: string }[]
+    const sum = rows.reduce((a, r) => a + costOf(r.prompt_tokens, 5_000n) + costOf(r.completion_tokens, 20_000n), 0n)
+    expect(BigInt(view.consumed)).toBe(sum)
+    expect(expectedU < sum).toBe(true)
+
+    const settled = await client.closeSession()
+    // after each request the final event is signed, so S = U
+    expect(settled.paid).toBe(ledger.U)
+    expect(settled.refunded).toBe(D - ledger.U)
+    expect(settled.txHash).toMatch(/^[0-9a-f]{64}$/)
+    expect(gw.channels.txCount).toBe(2) // NF-1: deploy + close
+    const ch = gw.channels.get(ledger.channel)!
+    expect(ch.payouts).toEqual({ recipient: ledger.U, funder: D - ledger.U })
+  })
+
+  it('close waits for in-flight commitments when the chain is slow', async () => {
+    const gw = makeGateway({ WINDOW_TOKENS: '256', METER_INTERVAL: '8' })
+    // every commitment takes 50 ms, like a testnet simulation round trip
+    const slow: typeof fetch = async (input, init) => {
+      if (String(input).includes('/commitments')) await new Promise((r) => setTimeout(r, 50))
+      return gw.fetch(input, init)
+    }
+    const client = makeClient({ ...gw, fetch: slow })
+    const l = await client.openSession({ deposit: D })
+    const s = await openai(client).chat.completions.create({ model: MODEL, stream: true, messages: [{ role: 'user', content: 'channel' }] })
+    for await (const _ of s) void _
+    expect(l.S).toBeLessThan(l.U) // commitments still queued
+    const settled = await client.closeSession()
+    expect(settled.paid).toBe(l.U)
+  })
+
+  it('serves non-streaming completions and signs the final amount', async () => {
+    const gw = makeGateway({ WINDOW_TOKENS: '256' })
+    const client = makeClient(gw)
+    const ledger = await client.openSession({ deposit: D })
+    const r = await openai(client).chat.completions.create({ model: MODEL, messages: [{ role: 'user', content: 'price?' }] })
+    expect(r.choices[0]?.message.content).toBe(mockAnswer('price?'))
+    expect(r.usage?.completion_tokens).toBeGreaterThan(0)
+    const s = await client.closeSession()
+    expect(s.paid).toBe(ledger.U)
+  })
+
+  it('GET /v1/models and /.well-known/meter', async () => {
+    const gw = makeGateway()
+    const models = await (await gw.fetch(`${GW}/v1/models`)).json()
+    expect(models.data[0].id).toBe(MODEL)
+    const d = await (await gw.fetch(`${GW}/.well-known/meter`)).json()
+    expect(d.payee).toBe(gw.payee)
+    expect(d.window).toBe(gw.settings.window.toString())
+  })
+})
+
+describe('credit window', () => {
+  it('a client that stops signing receives at most W worth of tokens, then payment_required (GW-7)', async () => {
+    const gw = makeGateway({ WINDOW_TOKENS: '40', METER_INTERVAL: '8', PAUSE_TIMEOUT_MS: '200' })
+    const client = makeClient(gw)
+    const ledger = await client.openSession({ deposit: D })
+    client.paying = false
+    const res = await client.fetch(`${GW}/v1/chat/completions`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ model: MODEL, stream: true, messages: [{ role: 'user', content: 'channel repeat:5' }] }),
+    })
+    const body = await res.text()
+    expect(body).toContain('"finish_reason":"payment_required"')
+    const rt = gw.mgr.get(ledger.sessionId)
+    expect(rt.S).toBe(0n)
+    expect(rt.U).toBeLessThanOrEqual(gw.settings.window)
+    expect(rt.U).toBe(ledger.U)
+  })
+
+  it('pauses at the window and resumes when the client signs again', async () => {
+    const gw = makeGateway({ WINDOW_TOKENS: '40', METER_INTERVAL: '8', PAUSE_TIMEOUT_MS: '2000' })
+    const client = makeClient(gw)
+    await client.openSession({ deposit: D })
+    client.paying = false
+    setTimeout(() => {
+      client.paying = true
+      void client.sign(client.ledger!.U)
+    }, 100)
+    const res = await client.fetch(`${GW}/v1/chat/completions`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ model: MODEL, stream: true, messages: [{ role: 'user', content: 'channel repeat:2' }] }),
+    })
+    const body = await res.text()
+    expect(body).toContain('"finish_reason":"stop"')
+  })
+
+  it('forced 402 on a large prompt: client signs required and retries once (SDK-5)', async () => {
+    const gw = makeGateway({ WINDOW_TOKENS: '8' })
+    const client = makeClient(gw)
+    await client.openSession({ deposit: D })
+    const big = 'word '.repeat(4000) // prompt cost alone exceeds W
+    const r = await openai(client).chat.completions.create({ model: MODEL, messages: [{ role: 'user', content: big }], max_tokens: 1 })
+    expect(r.choices[0]?.finish_reason).toBe('length')
+    expect(client.ledger!.S).toBeGreaterThanOrEqual(costOf(countPromptTokens([{ role: 'user', content: big }]), 5_000n))
+  })
+})
+
+describe('adversarial', () => {
+  it('rejects forged, replayed, lower and over-deposit commitments with distinct codes (GW-6)', async () => {
+    const gw = makeGateway()
+    const client = makeClient(gw)
+    const l = await client.openSession({ deposit: D })
+    const post = (amount: bigint, signature: string) =>
+      gw.fetch(`${GW}/v1/sessions/${l.sessionId}/commitments`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ amount: amount.toString(), signature }) }).then(async (r) => ({ status: r.status, body: await r.json() }))
+    const forged = await post(100n, signCommitment(Keypair.random(), l.channel, 100n, 'stellar:testnet'))
+    expect(forged).toMatchObject({ status: 400, body: { error: { code: 'commitment_invalid' } } })
+    const wrongNet = await post(100n, signCommitment(client.commitmentKey, l.channel, 100n, 'stellar:pubnet'))
+    expect(wrongNet.body.error.code).toBe('commitment_invalid')
+    const good = signCommitment(client.commitmentKey, l.channel, 100n, 'stellar:testnet')
+    expect((await post(100n, good)).status).toBe(200)
+    expect((await post(100n, good)).body.error.code).toBe('commitment_not_increasing') // replay
+    expect((await post(50n, signCommitment(client.commitmentKey, l.channel, 50n, 'stellar:testnet'))).body.error.code).toBe('commitment_not_increasing')
+    expect((await post(D + 1n, signCommitment(client.commitmentKey, l.channel, D + 1n, 'stellar:testnet'))).body.error.code).toBe('commitment_exceeds_deposit')
+    // a signature for another channel does not verify here
+    const other = await makeClient(gw).openSession({ deposit: D })
+    expect((await post(200n, signCommitment(client.commitmentKey, other.channel, 200n, 'stellar:testnet'))).body.error.code).toBe('commitment_invalid')
+  })
+
+  it('an over-reporting gateway gets no signature and the session is closed (SDK-3)', async () => {
+    // backend that streams, while the "gateway" inflates meter events by 10%
+    const gw = makeGateway({ WINDOW_TOKENS: '512', METER_INTERVAL: '32' })
+    const lying: typeof fetch = async (input, init) => {
+      const res = await gw.fetch(input, init)
+      if (!res.body || !String(input).includes('chat/completions')) return res
+      const text = await res.text()
+      const inflated = text.replace(/event: meter\ndata: (\{.*?\})\n/g, (_m, j: string) => {
+        const ev = JSON.parse(j)
+        ev.tokens.completion = Math.ceil(ev.tokens.completion * 1.1) + 9
+        ev.u = (BigInt(ev.u) * 11n / 10n + 1000n).toString()
+        return `event: meter\ndata: ${JSON.stringify(ev)}\n`
+      })
+      return new Response(inflated, { status: res.status, headers: res.headers })
+    }
+    const errors: Error[] = []
+    const client = makeClient({ ...gw, fetch: lying }, { onError: (e) => errors.push(e) })
+    const l = await client.openSession({ deposit: D })
+    const res = await client.fetch(`${GW}/v1/chat/completions`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ model: MODEL, stream: true, messages: [{ role: 'user', content: 'channel' }] }) })
+    await expect(res.text()).rejects.toBeInstanceOf(OverReportError)
+    expect(errors.some((e) => e instanceof OverReportError)).toBe(true)
+    await new Promise((r) => setTimeout(r, 20))
+    expect(gw.mgr.get(l.sessionId).S).toBe(0n)
+    expect(gw.mgr.get(l.sessionId).status).toBe('closed')
+  })
+
+  it('rejects a channel with the wrong recipient (GW-3) and a low deposit', async () => {
+    const gw = makeGateway()
+    const k = Keypair.random()
+    const wrong = gw.channels.create({ funder: 'G', recipient: Keypair.random().publicKey(), token: gw.cfg.TOKEN_CONTRACT, deposit: D, commitmentKey: k.publicKey() })
+    const r = await gw.fetch(`${GW}/v1/sessions`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ channel: wrong.channel, commitmentKey: k.publicKey() }) })
+    expect(r.status).toBe(400)
+    expect((await r.json()).error.code).toBe('channel_mismatch')
+    const low = gw.channels.create({ funder: 'G', recipient: gw.payee, token: gw.cfg.TOKEN_CONTRACT, deposit: 10n, commitmentKey: k.publicKey() })
+    const r2 = await gw.fetch(`${GW}/v1/sessions`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ channel: low.channel, commitmentKey: k.publicKey() }) })
+    expect((await r2.json()).error.code).toBe('deposit_too_low')
+  })
+
+  it('guard: payee allowlist, max price, budget throw typed errors before signing (SDK-4)', async () => {
+    const gw = makeGateway()
+    await expect(makeClient(gw, { guard: { budget: D, maxPriceOut1k: 50_000n, payees: ['GSOMEONEELSE'] } }).openSession({ deposit: D })).rejects.toBeInstanceOf(PayeeNotAllowedError)
+    const cheap = makeClient(gw, { guard: { budget: D, maxPriceOut1k: 1n, payees: [gw.payee] } })
+    await cheap.openSession({ deposit: D })
+    // the OpenAI SDK wraps errors thrown by fetch as APIConnectionError with the original as `cause`
+    const err = await openai(cheap).chat.completions.create({ model: MODEL, messages: [{ role: 'user', content: 'x' }] }).catch((e: unknown) => e)
+    expect((err as { cause?: unknown }).cause).toBeInstanceOf(PriceTooHighError)
+    const poor = makeClient(gw, { guard: { budget: 10n, maxPriceOut1k: 50_000n, payees: [gw.payee] } })
+    await poor.openSession({ deposit: D })
+    expect(() => poor.sign(11n)).toThrow(BudgetExceededError)
+  })
+})
+
+describe('durability', () => {
+  it('restart mid-session: close still settles the last verified S (GW-8)', async () => {
+    const dir = await import('node:fs/promises').then((fs) => fs.mkdtemp(`${(process.env.TMPDIR ?? '/tmp').replace(/\/$/, '')}/meter-`))
+    const path = `${dir}/meter.db`
+    const store1 = new Store(path)
+    const gw1 = makeGateway({ WINDOW_TOKENS: '256' }, { store: store1 })
+    const client = makeClient(gw1)
+    const l = await client.openSession({ deposit: D })
+    await openai(client).chat.completions.create({ model: MODEL, messages: [{ role: 'user', content: 'channel' }] })
+    await client.sign(l.U) // wait for the background commitment
+    const S = l.S
+    expect(S).toBeGreaterThan(0n)
+    store1.close()
+
+    // "restart": new process state, same DB and same chain
+    const gw2 = makeGateway({ WINDOW_TOKENS: '256' }, { store: new Store(path), channels: gw1.channels, payee: gw1.payee })
+    const r = await gw2.fetch(`${GW}/v1/sessions/${l.sessionId}/close`, { method: 'POST' })
+    const body = await r.json()
+    expect(body.paid).toBe(S.toString())
+    expect(body.refunded).toBe((D - S).toString())
+    expect(gw1.channels.get(l.channel)!.payouts!.recipient).toBe(S)
+  })
+
+  it('idle sessions auto-close (GW-9)', async () => {
+    const gw = makeGateway()
+    const client = makeClient(gw)
+    const l = await client.openSession({ deposit: D })
+    expect(await gw.mgr.closeIdle(60_000)).toBe(0)
+    expect(await gw.mgr.closeIdle(-1)).toBe(1)
+    expect(gw.mgr.get(l.sessionId).status).toBe('closed')
+  })
+})
+
+describe('backends', () => {
+  it('switching backend needs no code change (GW-10)', async () => {
+    const echo: Backend = {
+      name: 'echo',
+      async *generate() {
+        yield 'hello'
+        yield ' world'
+        return 'stop'
+      },
+    }
+    const gw = makeGateway({}, { backend: echo })
+    const client = makeClient(gw)
+    await client.openSession({ deposit: D })
+    const r = await openai(client).chat.completions.create({ model: MODEL, messages: [{ role: 'user', content: 'hi' }] })
+    expect(r.choices[0]?.message.content).toBe('hello world')
+  })
+})

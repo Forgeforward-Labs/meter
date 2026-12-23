@@ -1,0 +1,275 @@
+import { Hono, type Context } from 'hono'
+import { cors } from 'hono/cors'
+import { z } from 'zod'
+import {
+  CommitmentRequest,
+  METER_EVENT,
+  METER_SESSION_HEADER,
+  MeterError,
+  OpenSessionRequest,
+  windowFor,
+  type Discovery,
+} from '@meter/protocol'
+import type { Config, ModelConfig } from './config'
+import type { Backend } from './backends/types'
+import type { ChannelAdapter } from './channel/types'
+import { LocalChannelAdapter } from './channel/local'
+import type { Logger } from './logger'
+import { metered, prepare, type MeterSettings } from './meter'
+import { SessionManager } from './sessions'
+import type { Store } from './store'
+
+export interface AppDeps {
+  cfg: Config
+  models: ModelConfig[]
+  store: Store
+  channels: ChannelAdapter
+  backend: Backend
+  log: Logger
+  payee: string
+}
+
+const ChatRequest = z
+  .object({
+    model: z.string(),
+    messages: z.array(z.object({ role: z.string(), content: z.unknown().optional() }).passthrough()).min(1),
+    stream: z.boolean().optional(),
+    max_tokens: z.number().int().positive().optional(),
+    max_completion_tokens: z.number().int().positive().optional(),
+    temperature: z.number().optional(),
+    stream_options: z.object({ include_usage: z.boolean().optional() }).optional(),
+  })
+  .passthrough()
+
+function fail(c: Context, e: unknown, log: Logger): Response {
+  if (e instanceof MeterError) return c.json(e.toBody(), e.status as 400)
+  if (e instanceof z.ZodError) return c.json({ error: { code: 'bad_request', message: e.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; ') } }, 400)
+  log.error({ err: (e as Error).message }, 'unhandled')
+  return c.json({ error: { code: 'internal', message: 'internal error' } }, 500)
+}
+
+async function body<T>(c: Context, schema: z.ZodType<T>): Promise<T> {
+  let raw: unknown
+  try {
+    raw = await c.req.json()
+  } catch {
+    throw new MeterError('bad_request', 'body must be JSON')
+  }
+  return schema.parse(raw)
+}
+
+/** Simple fixed-window limiter for session opens (per IP). */
+function limiter(perMin: number) {
+  const hits = new Map<string, { n: number; at: number }>()
+  return (key: string): boolean => {
+    const now = Date.now()
+    const h = hits.get(key)
+    if (!h || now - h.at > 60_000) {
+      hits.set(key, { n: 1, at: now })
+      return true
+    }
+    h.n++
+    return h.n <= perMin
+  }
+}
+
+export function createApp(d: AppDeps) {
+  const { cfg, log } = d
+  const maxOut = d.models.reduce((m, x) => (x.priceOut1k > m ? x.priceOut1k : m), 0n)
+  const settings: MeterSettings = {
+    window: windowFor(cfg.WINDOW_TOKENS, maxOut),
+    interval: cfg.METER_INTERVAL,
+    pauseMs: cfg.PAUSE_TIMEOUT_MS,
+  }
+  const mgr = new SessionManager({
+    store: d.store,
+    channels: d.channels,
+    log,
+    payee: d.payee,
+    token: cfg.TOKEN_CONTRACT,
+    minDeposit: cfg.MIN_DEPOSIT,
+    minRefundWait: cfg.MIN_REFUND_WAIT_LEDGERS,
+    models: d.models,
+  })
+  const allowOpen = limiter(cfg.SESSION_OPEN_PER_MIN)
+  const app = new Hono()
+  app.use('*', cors({ origin: cfg.CORS_ORIGIN, allowHeaders: ['content-type', 'authorization', METER_SESSION_HEADER], exposeHeaders: ['x-meter-consumed', 'x-meter-signed'] }))
+
+  const discovery: Discovery = {
+    version: 1,
+    payee: d.payee,
+    network: cfg.NETWORK,
+    token: cfg.TOKEN_CONTRACT,
+    decimals: 7,
+    models: d.models.map((m) => ({ id: m.id, priceIn1k: m.priceIn1k.toString(), priceOut1k: m.priceOut1k.toString() })),
+    window: settings.window.toString(),
+    windowTokens: cfg.WINDOW_TOKENS,
+    meterInterval: cfg.METER_INTERVAL,
+    minDeposit: cfg.MIN_DEPOSIT.toString(),
+    channelMode: d.channels.mode,
+    channelWasmHash: d.channels.wasmHash,
+  }
+
+  app.get('/.well-known/meter', (c) => c.json(discovery))
+  app.get('/healthz', (c) => c.json({ ok: true }))
+  app.get('/v1/models', (c) =>
+    c.json({ object: 'list', data: d.models.map((m) => ({ id: m.id, object: 'model', created: 0, owned_by: 'meter' })) }),
+  )
+
+  app.post('/v1/sessions', async (c) => {
+    try {
+      const ip = c.req.header('x-forwarded-for')?.split(',')[0]?.trim() ?? 'local'
+      if (!allowOpen(ip)) throw new MeterError('rate_limited', 'too many session opens')
+      const req = await body(c, OpenSessionRequest)
+      const rt = await mgr.open(req.channel, req.commitmentKey)
+      const v = mgr.view(rt)
+      return c.json({ sessionId: v.sessionId, deposit: v.deposit, signed: v.signed, consumed: v.consumed })
+    } catch (e) {
+      return fail(c, e, log)
+    }
+  })
+
+  app.get('/v1/sessions/:id', (c) => {
+    try {
+      return c.json(mgr.view(mgr.get(c.req.param('id'))))
+    } catch (e) {
+      return fail(c, e, log)
+    }
+  })
+
+  app.post('/v1/sessions/:id/commitments', async (c) => {
+    try {
+      const rt = mgr.get(c.req.param('id'))
+      const req = await body(c, CommitmentRequest)
+      const r = await mgr.commit(rt, BigInt(req.amount), req.signature)
+      return c.json({ signed: r.signed.toString(), consumed: r.consumed.toString() })
+    } catch (e) {
+      return fail(c, e, log)
+    }
+  })
+
+  app.post('/v1/sessions/:id/close', async (c) => {
+    try {
+      const rt = mgr.get(c.req.param('id'))
+      const r = await mgr.close(rt)
+      return c.json({ txHash: r.txHash, paid: r.paid.toString(), refunded: r.refunded.toString() })
+    } catch (e) {
+      return fail(c, e, log)
+    }
+  })
+
+  app.post('/v1/chat/completions', async (c) => {
+    try {
+      const sid = c.req.header(METER_SESSION_HEADER)
+      if (!sid) throw new MeterError('session_not_found', `missing ${METER_SESSION_HEADER} header`)
+      const rt = mgr.get(sid)
+      const req = await body(c, ChatRequest)
+      const model = d.models.find((m) => m.id === req.model)
+      const input = {
+        model: req.model,
+        upstreamModel: model?.upstream,
+        messages: req.messages,
+        maxTokens: req.max_completion_tokens ?? req.max_tokens,
+        temperature: req.temperature,
+      }
+      const p = prepare(rt, input, settings)
+      mgr.touch(rt)
+      const created = Math.floor(Date.now() / 1000)
+      const deps = { mgr, store: d.store, backend: d.backend, log }
+
+      if (!req.stream) {
+        // Non-streaming: the client cannot sign mid-response, so generation stops at the window.
+        const ac = new AbortController()
+        c.req.raw.signal.addEventListener('abort', () => ac.abort(), { once: true })
+        const it = metered(deps, rt, input, p, { ...settings, pauseMs: 0 }, ac.signal)
+        let text = ''
+        let last = null
+        for (;;) {
+          const r = await it.next()
+          if (r.done) break
+          if (r.value.type === 'delta') text += r.value.text
+          else last = r.value.event
+        }
+        const ev = last!
+        c.header('x-meter-consumed', ev.u)
+        c.header('x-meter-signed', ev.s)
+        return c.json({
+          id: p.requestId,
+          object: 'chat.completion',
+          created,
+          model: req.model,
+          choices: [{ index: 0, message: { role: 'assistant', content: text }, finish_reason: ev.finishReason ?? 'stop' }],
+          usage: { prompt_tokens: ev.tokens.prompt, completion_tokens: ev.tokens.completion, total_tokens: ev.tokens.prompt + ev.tokens.completion },
+          meter: ev,
+        })
+      }
+
+      const ac = new AbortController()
+      const enc = new TextEncoder()
+      const chunk = (delta: Record<string, unknown>, finish: string | null) =>
+        `data: ${JSON.stringify({ id: p.requestId, object: 'chat.completion.chunk', created, model: req.model, choices: [{ index: 0, delta, finish_reason: finish }] })}\n\n`
+      const it = metered(deps, rt, input, p, settings, ac.signal)
+      let first = true
+      const stream = new ReadableStream<Uint8Array>({
+        async pull(ctrl) {
+          try {
+            const r = await it.next()
+            if (r.done) {
+              ctrl.enqueue(enc.encode('data: [DONE]\n\n'))
+              ctrl.close()
+              return
+            }
+            const y = r.value
+            if (y.type === 'delta') {
+              ctrl.enqueue(enc.encode(chunk(first ? { role: 'assistant', content: y.text } : { content: y.text }, null)))
+              first = false
+            } else {
+              const ev = y.event
+              if (ev.final) {
+                ctrl.enqueue(enc.encode(chunk({}, ev.finishReason ?? 'stop')))
+                if (req.stream_options?.include_usage) {
+                  ctrl.enqueue(enc.encode(`data: ${JSON.stringify({ id: p.requestId, object: 'chat.completion.chunk', created, model: req.model, choices: [], usage: { prompt_tokens: ev.tokens.prompt, completion_tokens: ev.tokens.completion, total_tokens: ev.tokens.prompt + ev.tokens.completion } })}\n\n`))
+                }
+              }
+              ctrl.enqueue(enc.encode(`event: ${METER_EVENT}\ndata: ${JSON.stringify(ev)}\n\n`))
+            }
+          } catch (e) {
+            log.error({ err: (e as Error).message }, 'stream failed')
+            ctrl.error(e)
+          }
+        },
+        async cancel() {
+          ac.abort()
+          await it.return('stop').catch(() => undefined)
+        },
+      })
+      return new Response(stream, {
+        headers: { 'content-type': 'text/event-stream', 'cache-control': 'no-cache', connection: 'keep-alive', 'x-accel-buffering': 'no' },
+      })
+    } catch (e) {
+      return fail(c, e, log)
+    }
+  })
+
+  // Development only: a fake chain so the full flow runs without testnet.
+  if (d.channels instanceof LocalChannelAdapter) {
+    const local = d.channels
+    const DevChannel = z.object({ funder: z.string().default('GLOCALFUNDER'), commitmentKey: z.string(), deposit: z.string().regex(/^\d+$/) })
+    app.post('/dev/channels', async (c) => {
+      try {
+        const req = await body(c, DevChannel)
+        const r = local.create({ funder: req.funder, recipient: d.payee, token: cfg.TOKEN_CONTRACT, deposit: BigInt(req.deposit), commitmentKey: req.commitmentKey })
+        return c.json(r)
+      } catch (e) {
+        return fail(c, e, log)
+      }
+    })
+    app.get('/dev/channels/:id', (c) => {
+      const ch = local.get(c.req.param('id'))
+      if (!ch) return c.json({ error: { code: 'session_not_found', message: 'unknown channel' } }, 404)
+      return c.json({ ...ch, balance: ch.balance.toString(), payouts: ch.payouts ? { recipient: ch.payouts.recipient.toString(), funder: ch.payouts.funder.toString() } : null })
+    })
+  }
+
+  return { app, mgr, settings, discovery }
+}

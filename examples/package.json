@@ -1,0 +1,10 @@
+{
+  "name": "@meter/examples",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@meter/protocol": "workspace:*",
+    "@meter/sdk": "workspace:*",
+    "openai": "^7.82.1"
+  }
+}

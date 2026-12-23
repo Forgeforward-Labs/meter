@@ -1,0 +1,31 @@
+{
+  "name": "@meter/gateway",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": { ".": "./src/index.ts" },
+  "scripts": {
+    "dev": "tsx watch --env-file-if-exists=../../.env src/server.ts",
+    "start": "tsx --env-file-if-exists=../../.env src/server.ts",
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@hono/node-server": "^2.1.13",
+    "@meter/protocol": "workspace:*",
+    "@stellar/mpp": "0.7.1",
+    "@stellar/stellar-sdk": "^16.4.1",
+    "better-sqlite3": "^13.2.0",
+    "hono": "^5.0.5",
+    "mppx": "^0.6.29",
+    "pino": "^10.4.0",
+    "viem": "^2.50.4",
+    "zod": "^4.4.3"
+  },
+  "devDependencies": {
+    "@meter/sdk": "workspace:*",
+    "@types/better-sqlite3": "^7.6.13",
+    "openai": "^7.82.1",
+    "pino-pretty": "^13.0.0"
+  }
+}
