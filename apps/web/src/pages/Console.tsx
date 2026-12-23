@@ -111,7 +111,7 @@ function ChannelPanel() {
             >
               <label className="block text-sm">
                 Deposit
-                <div className="mt-1.5 flex items-center rounded-md border border-input bg-background focus-within:border-primary">
+                <div className="mt-1.5 flex items-center rounded-md border border-input bg-background transition-[border-color,box-shadow] focus-within:border-primary focus-within:ring-2 focus-within:ring-ring/30">
                   <input
                     inputMode="decimal"
                     value={deposit}
@@ -312,7 +312,7 @@ function Chat() {
         )}
       </div>
       <form onSubmit={(e) => { e.preventDefault(); submit(input) }} className="border-t border-border p-3">
-        <div className="flex items-center gap-2 rounded-full border border-input bg-background pl-4 pr-1.5 focus-within:border-primary/60">
+        <div className="flex items-center gap-2 rounded-full border border-input bg-background pl-4 pr-1.5 transition-[border-color,box-shadow] focus-within:border-primary/60 focus-within:ring-2 focus-within:ring-ring/30">
           <input
             value={input}
             onChange={(e) => setInput(e.target.value)}
