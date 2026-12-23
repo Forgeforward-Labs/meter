@@ -6,9 +6,11 @@ import { OpenAICompatibleBackend } from './backends/openai'
 import { LocalChannelAdapter } from './channel/local'
 import { StellarChannelAdapter } from './channel/stellar'
 import { loadConfig, loadModels } from './config'
+import { loadTokenizer } from '@meter/protocol'
 import { createLogger } from './logger'
 import { Store } from './store'
 
+await loadTokenizer()
 const cfg = loadConfig()
 const log = createLogger(cfg.LOG_LEVEL)
 const models = loadModels(cfg)

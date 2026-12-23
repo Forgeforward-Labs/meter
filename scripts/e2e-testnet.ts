@@ -12,10 +12,11 @@ import OpenAI from 'openai'
 import { Address, Keypair, rpc, scValToNative, Contract, TransactionBuilder, Account } from '@stellar/stellar-sdk'
 import { getChannelState } from '@stellar/mpp/channel/server'
 import { ConfigSchema, DEFAULT_MODELS, MockBackend, StellarChannelAdapter, Store, createApp, createLogger } from '@meter/gateway'
-import { NETWORK_PASSPHRASE, fromBaseUnits } from '@meter/protocol'
+import { NETWORK_PASSPHRASE, fromBaseUnits, loadTokenizer } from '@meter/protocol'
 import { DEFAULT_RPC, MeterClient, stellarChannelOpener, withRetry } from '@meter/sdk'
 import { explorer, readEnv } from './env'
 
+await loadTokenizer()
 const env = readEnv()
 for (const k of ['GATEWAY_PUBLIC_KEY', 'GATEWAY_SECRET_KEY', 'AGENT_SECRET_KEY', 'CHANNEL_WASM_HASH']) {
   if (!env[k]) throw new Error(`${k} missing: run pnpm testnet:setup`)

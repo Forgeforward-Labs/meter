@@ -1,4 +1,5 @@
 import { Keypair } from '@stellar/stellar-sdk'
+import { loadTokenizer } from '@meter/protocol'
 import { MeterClient, devChannelOpener, type MeterClientOptions } from '@meter/sdk'
 import { createApp } from '../src/app'
 import { MockBackend } from '../src/backends/mock'
@@ -7,6 +8,8 @@ import { ConfigSchema, DEFAULT_MODELS } from '../src/config'
 import { createLogger } from '../src/logger'
 import { Store } from '../src/store'
 import type { Backend } from '../src/backends/types'
+
+await loadTokenizer()
 
 export const GW = 'http://meter.test'
 

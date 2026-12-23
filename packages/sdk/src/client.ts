@@ -9,6 +9,7 @@ import {
   costOf,
   countPromptTokens,
   countTokens,
+  loadTokenizer,
   signCommitment,
   withinTolerance,
   type ChatMessageLike,
@@ -91,7 +92,8 @@ export class MeterClient {
 
   /** Deploy a channel with `deposit` and register it with the gateway (SDK-1). */
   async openSession(p: { deposit: bigint }): Promise<SessionLedger> {
-    const d = this.discovery ?? (await this.discover())
+    // The tokenizer (~2 MB) loads alongside discovery, only once a session is wanted.
+    const [d] = await Promise.all([this.discovery ?? this.discover(), loadTokenizer()])
     if (p.deposit < BigInt(d.minDeposit)) throw new GatewayError('deposit_too_low', `minimum deposit is ${d.minDeposit}`, 400)
     const opened = await this.o.opener.open({ deposit: p.deposit, recipient: d.payee, token: d.token, commitmentKey: this.commitmentKey.publicKey(), discovery: d })
     const res = await this.f(`${this.gatewayUrl}/v1/sessions`, {
