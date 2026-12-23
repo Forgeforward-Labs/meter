@@ -19,7 +19,19 @@ const ai = new OpenAI({ baseURL: `${gatewayUrl}/v1`, apiKey: 'x', fetch: meter.f
 | Channel: local fake chain (dev/tests) | done |
 | Channel: Stellar testnet deploy, verify, close | done, verified on testnet (`pnpm e2e:testnet`) |
 | Web console on the SDK: chat, live meter, channel panel, stop-paying toggle, explorer links | done; tested in local mode and on testnet from the browser |
-| `pnpm demo` one-command script | todo |
+| `pnpm demo` one-command testnet demo | done |
+| Headless agent (`pnpm demo:agent`) on local or Stellar channels | done, verified on testnet |
+
+## Try it in one command (testnet)
+
+```bash
+pnpm install
+pnpm demo            # http://localhost:5173/#console
+```
+
+`pnpm demo` creates a gateway and an agent account on testnet (kept in the git-ignored `.env`), funds new ones with Friendbot, installs the pinned channel wasm if the network doesn't have it yet, then starts the gateway (real Stellar channels, mock model) and the web console. Ctrl-C stops both. Re-running reuses the accounts and skips the wasm upload.
+
+In the console, open a channel: the browser funds a throwaway wallet, deploys the channel, streams metered answers and settles with one close transaction, with explorer links for each. For the headless version, run `pnpm demo:agent` in a second terminal: it deploys a channel from the agent account, makes 3 paid completions and closes. Use `pnpm demo --upstream` to keep the model backend from `.env` (for example Ollama), and `PORT` / `WEB_PORT` to change the ports.
 
 ## Verify it yourself (testnet)
 
@@ -43,7 +55,7 @@ A run from Dec 23, 2026 (3 completions, 4395 base units consumed and paid, 1.999
 pnpm install
 pnpm test          # protocol, SDK and gateway integration tests
 pnpm gateway       # http://localhost:8787, mock model, local channels
-pnpm demo:agent    # 3 paid completions, close, prints hashes and totals
+pnpm demo:agent    # 3 paid completions, close, prints hashes and totals (local or Stellar, from discovery)
 pnpm dev           # gateway + web console at http://localhost:5173/#console
 ```
 

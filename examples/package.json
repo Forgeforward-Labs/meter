@@ -5,6 +5,7 @@
   "dependencies": {
     "@meter/protocol": "workspace:*",
     "@meter/sdk": "workspace:*",
+    "@stellar/stellar-sdk": "^16.4.1",
     "openai": "^7.82.1"
   }
 }

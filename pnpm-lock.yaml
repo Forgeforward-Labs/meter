@@ -184,6 +184,9 @@ importers:
       '@meter/sdk':
         specifier: workspace:*
         version: link:../packages/sdk
+      '@stellar/stellar-sdk':
+        specifier: ^16.4.1
+        version: 16.4.1
       openai:
         specifier: ^7.82.1
         version: 7.82.1(ws@8.23.1)(zod@4.6.7)

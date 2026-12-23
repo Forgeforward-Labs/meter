@@ -15,7 +15,8 @@
     "lint": "oxlint apps packages examples scripts",
     "test": "pnpm -r test",
     "build": "pnpm --filter @meter/web build",
-    "demo:agent": "tsx examples/agent.ts",
+    "demo": "tsx scripts/demo.ts",
+    "demo:agent": "tsx --env-file-if-exists=.env examples/agent.ts",
     "testnet:setup": "tsx scripts/testnet-setup.ts",
     "e2e:testnet": "tsx scripts/e2e-testnet.ts"
   },

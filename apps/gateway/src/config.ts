@@ -74,7 +74,7 @@ function parseModels(json: string): ModelConfig[] {
 export function loadConfig(env: Record<string, string | undefined> = process.env): Config {
   const cfg = ConfigSchema.parse(env)
   if (cfg.CHANNEL_MODE === 'stellar' && (!cfg.GATEWAY_PUBLIC_KEY || !cfg.GATEWAY_SECRET_KEY)) {
-    throw new Error('CHANNEL_MODE=stellar needs GATEWAY_PUBLIC_KEY and GATEWAY_SECRET_KEY (run `pnpm demo:keys`)')
+    throw new Error('CHANNEL_MODE=stellar needs GATEWAY_PUBLIC_KEY and GATEWAY_SECRET_KEY (run `pnpm demo` or `pnpm testnet:setup`)')
   }
   if (cfg.MODEL_BACKEND === 'openai' && !cfg.UPSTREAM_API_KEY && !/localhost|127\.0\.0\.1/.test(cfg.UPSTREAM_BASE_URL)) {
     throw new Error('MODEL_BACKEND=openai needs UPSTREAM_API_KEY (or a local UPSTREAM_BASE_URL such as Ollama)')

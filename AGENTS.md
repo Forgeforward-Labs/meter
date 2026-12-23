@@ -5,6 +5,7 @@ pnpm monorepo, TypeScript strict, Node 20+.
 - Install: `pnpm install`
 - Check everything: `pnpm typecheck && pnpm lint && pnpm test`
 - Run gateway (mock model, local fake chain): `pnpm gateway` → http://localhost:8787
+- One-command testnet demo (keys, wasm, gateway, web): `pnpm demo`
 - Run headless agent against it: `pnpm demo:agent`
 - Web demo: `pnpm web`
 - Testnet: `pnpm testnet:setup` once, then `pnpm e2e:testnet` (real deploy and close)
