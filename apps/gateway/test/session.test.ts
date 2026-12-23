@@ -261,3 +261,15 @@ describe('backends', () => {
     expect(r.choices[0]?.message.content).toBe('hello world')
   })
 })
+
+describe('cors', () => {
+  it('allows the headers the OpenAI SDK sends from a browser', async () => {
+    const gw = makeGateway()
+    const r = await gw.fetch(`${GW}/v1/chat/completions`, {
+      method: 'OPTIONS',
+      headers: { origin: 'http://localhost:5173', 'access-control-request-method': 'POST', 'access-control-request-headers': 'content-type,x-meter-session,x-stainless-os' },
+    })
+    expect(r.headers.get('access-control-allow-headers')?.toLowerCase()).toContain('x-stainless-os')
+    expect(r.headers.get('access-control-allow-headers')?.toLowerCase()).toContain('x-meter-session')
+  })
+})

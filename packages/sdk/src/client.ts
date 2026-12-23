@@ -71,8 +71,10 @@ export class MeterClient {
   private readonly f: typeof fetch
   private queue: Promise<void> = Promise.resolve()
   private pendingTarget = 0n
+  private readonly o: MeterClientOptions
 
-  constructor(private readonly o: MeterClientOptions) {
+  constructor(o: MeterClientOptions) {
+    this.o = o
     this.gatewayUrl = o.gatewayUrl.replace(/\/$/, '')
     this.guard = new Guard(o.guard)
     this.commitmentKey = o.commitmentKey ?? Keypair.random()

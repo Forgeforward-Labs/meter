@@ -1,0 +1,278 @@
+/**
+ * Console state, backed by the real Meter SDK and the official OpenAI SDK.
+ *
+ * - local gateway (CHANNEL_MODE=local): channels live on the gateway's fake chain.
+ * - stellar gateway: the browser makes a throwaway testnet wallet, funds it with
+ *   Friendbot and deploys a real one-way-channel. No secret ever leaves the tab.
+ *
+ * All money is bigint base units.
+ */
+import { useSyncExternalStore } from 'react'
+import OpenAI from 'openai'
+import { Keypair } from '@stellar/stellar-sdk'
+import { FINISH_PAYMENT_REQUIRED, toBaseUnits, type Discovery } from '@meter/protocol'
+import { MeterClient, devChannelOpener, friendbot, stellarChannelOpener, type ChannelOpener } from '@meter/sdk'
+import { randomHex } from './utils'
+
+export const GATEWAY_URL: string = import.meta.env.VITE_METER_URL ?? 'http://localhost:8787'
+const PAYEES: string[] = (import.meta.env.VITE_METER_PAYEES ?? '').split(',').filter(Boolean)
+const STALL_MS = 700
+
+export type ChannelStatus = 'none' | 'opening' | 'open' | 'closing' | 'closed'
+export type MsgStatus = 'streaming' | 'paused' | 'done' | 'aborted'
+export interface Message {
+  id: string
+  role: 'user' | 'assistant'
+  text: string
+  status: MsgStatus
+  promptTokens: number
+  completionTokens: number
+  cost: bigint
+  note?: string
+}
+export type LogKind = 'meter' | 'commit' | 'tx' | 'info' | 'warn'
+export interface LogEntry { id: string; at: number; kind: LogKind; text: string; href?: string }
+
+export interface State {
+  gateway: 'connecting' | 'online' | 'offline'
+  discovery: Discovery | null
+  mode: 'local' | 'stellar' | null
+  model: string
+  W: bigint
+  K: number
+  priceIn1k: bigint
+  priceOut1k: bigint
+  status: ChannelStatus
+  opening?: string
+  channel?: string
+  funder?: string
+  deposit: bigint
+  deployTx?: string
+  closeTx?: string | null
+  paid?: bigint
+  refunded?: bigint
+  U: bigint
+  S: bigint
+  promptTokens: number
+  completionTokens: number
+  paying: boolean
+  busy: boolean
+  messages: Message[]
+  log: LogEntry[]
+  txCount: number
+}
+
+const initial: State = {
+  gateway: 'connecting', discovery: null, mode: null, model: '', W: 0n, K: 0, priceIn1k: 0n, priceOut1k: 0n,
+  status: 'none', deposit: 0n, U: 0n, S: 0n, promptTokens: 0, completionTokens: 0,
+  paying: true, busy: false, messages: [], log: [], txCount: 0,
+}
+
+export function explorerUrl(kind: 'tx' | 'contract' | 'account', id: string): string | undefined {
+  return id ? `https://stellar.expert/explorer/testnet/${kind}/${id}` : undefined
+}
+
+type Listener = () => void
+
+class MeterStore {
+  state: State = initial
+  private listeners = new Set<Listener>()
+  private client: MeterClient | null = null
+  private ai: OpenAI | null = null
+  private abort: AbortController | null = null
+
+  subscribe = (l: Listener) => { this.listeners.add(l); return () => { this.listeners.delete(l) } }
+  get = () => this.state
+  private set(patch: Partial<State> | ((s: State) => Partial<State>)) {
+    const p = typeof patch === 'function' ? patch(this.state) : patch
+    this.state = { ...this.state, ...p }
+    this.listeners.forEach((l) => l())
+  }
+  private log(kind: LogKind, text: string, href?: string) {
+    this.set((s) => ({ log: [{ id: randomHex(8), at: Date.now(), kind, text, ...(href ? { href } : {}) }, ...s.log].slice(0, 120) }))
+  }
+  private patchMsg(id: string, patch: Partial<Message>) {
+    this.set((s) => ({ messages: s.messages.map((m) => (m.id === id ? { ...m, ...patch } : m)) }))
+  }
+  /** Mirror the SDK's ledger (its own count, never the gateway's) into UI state. */
+  private sync() {
+    const l = this.client?.ledger
+    if (!l) return
+    this.set({ U: l.U, S: l.S, promptTokens: l.promptTokens, completionTokens: l.completionTokens })
+  }
+
+  connect = async () => {
+    this.set({ gateway: 'connecting' })
+    try {
+      const res = await fetch(`${GATEWAY_URL}/.well-known/meter`)
+      if (!res.ok) throw new Error(String(res.status))
+      const d = (await res.json()) as Discovery
+      const m = d.models[0]!
+      this.set({
+        gateway: 'online', discovery: d, mode: d.channelMode, model: m.id,
+        W: BigInt(d.window), K: d.meterInterval, priceIn1k: BigInt(m.priceIn1k), priceOut1k: BigInt(m.priceOut1k),
+      })
+    } catch {
+      this.set({ gateway: 'offline' })
+    }
+  }
+
+  reset = () => {
+    this.abort?.abort()
+    this.client = null
+    this.ai = null
+    const { gateway, discovery, mode, model, W, K, priceIn1k, priceOut1k, paying } = this.state
+    this.state = { ...initial, gateway, discovery, mode, model, W, K, priceIn1k, priceOut1k, paying }
+    this.listeners.forEach((l) => l())
+  }
+
+  private async makeOpener(d: Discovery): Promise<ChannelOpener> {
+    if (d.channelMode === 'local') return devChannelOpener(GATEWAY_URL)
+    const wallet = Keypair.random()
+    this.set({ opening: 'Funding a throwaway testnet wallet…', funder: wallet.publicKey() })
+    this.log('info', `Demo wallet ${wallet.publicKey().slice(0, 8)}… · Friendbot`, explorerUrl('account', wallet.publicKey()))
+    await friendbot(wallet.publicKey())
+    this.set({ opening: 'Deploying channel with deposit…' })
+    return stellarChannelOpener({ funder: wallet, network: d.network, refundWaitingPeriod: 17_280 })
+  }
+
+  open = async (depositXlm: string) => {
+    const d = this.state.discovery
+    if (!d || (this.state.status !== 'none' && this.state.status !== 'closed')) return
+    let deposit: bigint
+    try { deposit = toBaseUnits(depositXlm) } catch { return }
+    this.set({ status: 'opening', deposit, opening: 'Preparing…' })
+    try {
+      const opener = await this.makeOpener(d)
+      const client = new MeterClient({
+        gatewayUrl: GATEWAY_URL,
+        opener,
+        guard: { budget: deposit, maxPriceOut1k: BigInt(d.models[0]!.priceOut1k), payees: PAYEES },
+        onMeter: (ev) => {
+          this.log('meter', `meter${ev.final ? ' · final' : ''} · ${ev.tokens.completion} tokens · U = ${ev.u}`)
+          this.sync()
+        },
+        onCommit: (amount) => { this.log('commit', `Signed S = ${amount.toLocaleString()}`); this.sync() },
+        onError: (e) => this.log('warn', e.message),
+      })
+      client.paying = this.state.paying
+      this.log('info', `Deploying one-way-channel with ${depositXlm} XLM…`)
+      const l = await client.openSession({ deposit })
+      this.client = client
+      this.ai = new OpenAI({ baseURL: `${GATEWAY_URL}/v1`, apiKey: 'not-needed', fetch: client.fetch, dangerouslyAllowBrowser: true, maxRetries: 0 })
+      this.set({ status: 'open', opening: undefined, channel: l.channel, deployTx: l.deployTx, deposit: l.deposit, txCount: 1 })
+      this.log('tx', `Channel deployed · tx ${l.deployTx.slice(0, 10)}…`, d.channelMode === 'stellar' ? explorerUrl('tx', l.deployTx) : undefined)
+      this.log('info', `Session ${l.sessionId.slice(0, 12)}… registered`)
+    } catch (e) {
+      this.set({ status: 'none', opening: undefined })
+      this.log('warn', `Open failed: ${(e as Error).message}`)
+    }
+  }
+
+  setPaying = (paying: boolean) => {
+    this.set({ paying })
+    const c = this.client
+    if (c) c.paying = paying
+    this.log(paying ? 'info' : 'warn', paying ? 'Client resumed signing' : 'Client stopped signing commitments')
+    // Catch up on everything received while not paying, so a paused stream resumes.
+    if (paying && c?.ledger && c.ledger.U > c.ledger.S) void c.sign(c.ledger.U).catch((e: unknown) => this.log('warn', (e as Error).message))
+  }
+
+  send = async (prompt: string) => {
+    const s = this.state
+    const ai = this.ai
+    const l = this.client?.ledger
+    if (s.status !== 'open' || s.busy || !ai || !l || !prompt.trim()) return
+    const history = s.messages
+      .filter((m) => m.status === 'done' && m.text)
+      .map((m) => ({ role: m.role, content: m.text }))
+    const userMsg: Message = { id: randomHex(8), role: 'user', text: prompt, status: 'done', promptTokens: 0, completionTokens: 0, cost: 0n }
+    const id = randomHex(8)
+    const msg: Message = { id, role: 'assistant', text: '', status: 'streaming', promptTokens: 0, completionTokens: 0, cost: 0n }
+    this.set((x) => ({ busy: true, messages: [...x.messages, userMsg, msg] }))
+
+    const baseU = l.U
+    const baseCompletion = l.completionTokens
+    const basePrompt = l.promptTokens
+    const ac = new AbortController()
+    this.abort = ac
+    let text = ''
+    let lastDelta = Date.now()
+    const stall = setInterval(() => {
+      const cur = this.state.messages.find((m) => m.id === id)
+      if (!cur || cur.status === 'done' || cur.status === 'aborted') return
+      const unpaid = l.U - l.S
+      const nearWindow = this.state.W > 0n && unpaid * 10n >= this.state.W * 8n
+      if (Date.now() - lastDelta > STALL_MS && nearWindow && cur.status !== 'paused') {
+        this.patchMsg(id, { status: 'paused', note: 'Credit window reached · waiting for payment' })
+        this.log('warn', `Window full (U − S = ${unpaid.toLocaleString()}) · stream paused`)
+      }
+    }, 150)
+
+    try {
+      const stream = await ai.chat.completions.create(
+        { model: s.model, stream: true, messages: [...history, { role: 'user', content: prompt }] },
+        { signal: ac.signal },
+      )
+      let finish: string | null = null
+      for await (const chunk of stream) {
+        const c = chunk.choices[0]
+        if (c?.delta?.content) {
+          text += c.delta.content
+          lastDelta = Date.now()
+          this.patchMsg(id, {
+            text, status: 'streaming', note: undefined,
+            promptTokens: l.promptTokens - basePrompt,
+            completionTokens: l.completionTokens - baseCompletion,
+            cost: l.U - baseU,
+          })
+          this.sync()
+        }
+        if (c?.finish_reason) finish = c.finish_reason
+      }
+      this.sync()
+      const done = { promptTokens: l.promptTokens - basePrompt, completionTokens: l.completionTokens - baseCompletion, cost: l.U - baseU }
+      if (finish === FINISH_PAYMENT_REQUIRED) {
+        this.patchMsg(id, { ...done, status: 'aborted', note: 'finish_reason: payment_required' })
+        this.log('warn', 'Stream aborted · payment_required')
+      } else {
+        this.patchMsg(id, { ...done, status: 'done', note: undefined })
+      }
+    } catch (e) {
+      const err = e as Error & { cause?: Error }
+      const msgText = err.cause?.message ?? err.message
+      this.patchMsg(id, { status: 'aborted', note: msgText.slice(0, 80) })
+      this.log('warn', msgText)
+    } finally {
+      clearInterval(stall)
+      this.abort = null
+      this.sync()
+      this.set({ busy: false })
+    }
+  }
+
+  close = async () => {
+    const c = this.client
+    if (!c || this.state.status !== 'open' || this.state.busy) return
+    this.set({ status: 'closing' })
+    const unpaid = (c.ledger?.U ?? 0n) - (c.ledger?.S ?? 0n)
+    if (unpaid > 0n) this.log('info', `Signing the remaining ${unpaid.toLocaleString()} before close…`)
+    this.log('info', 'Closing channel…')
+    try {
+      if (this.state.paying && c.ledger && c.ledger.U > c.ledger.S) await c.sign(c.ledger.U)
+      const r = await c.closeSession()
+      this.sync()
+      this.set({ status: 'closed', closeTx: r.txHash, paid: r.paid, refunded: r.refunded, txCount: r.txHash ? 2 : 1 })
+      this.log('tx', r.txHash ? `Settled · tx ${r.txHash.slice(0, 10)}… · refund ${r.refunded.toLocaleString()}` : 'Nothing signed · funder reclaims the deposit via refund',
+        this.state.mode === 'stellar' && r.txHash ? explorerUrl('tx', r.txHash) : undefined)
+    } catch (e) {
+      this.set({ status: 'open' })
+      this.log('warn', `Close failed: ${(e as Error).message}`)
+    }
+  }
+}
+
+export const meter = new MeterStore()
+export function useMeter() {
+  return useSyncExternalStore(meter.subscribe, meter.get, meter.get)
+}

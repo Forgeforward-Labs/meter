@@ -6,6 +6,7 @@
     "moduleResolution": "bundler",
     "moduleDetection": "force",
     "verbatimModuleSyntax": true,
+    "erasableSyntaxOnly": false,
     "strict": true,
     "noUncheckedIndexedAccess": true,
     "noUnusedLocals": true,

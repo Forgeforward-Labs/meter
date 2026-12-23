@@ -18,7 +18,7 @@ const ai = new OpenAI({ baseURL: `${gatewayUrl}/v1`, apiKey: 'x', fetch: meter.f
 | Model backends: mock, any OpenAI-compatible upstream | done |
 | Channel: local fake chain (dev/tests) | done |
 | Channel: Stellar testnet deploy, verify, close | done, verified on testnet (`pnpm e2e:testnet`) |
-| Web demo wired to the gateway | UI imported; still runs its built-in simulation |
+| Web console on the SDK: chat, live meter, channel panel, stop-paying toggle, explorer links | done; tested in local mode and on testnet from the browser |
 | `pnpm demo` one-command script | todo |
 
 ## Verify it yourself (testnet)
@@ -44,7 +44,10 @@ pnpm install
 pnpm test          # protocol, SDK and gateway integration tests
 pnpm gateway       # http://localhost:8787, mock model, local channels
 pnpm demo:agent    # 3 paid completions, close, prints hashes and totals
+pnpm dev           # gateway + web console at http://localhost:5173/#console
 ```
+
+The console reads the gateway's `/.well-known/meter`. Against a local gateway it uses the fake chain. Against a `CHANNEL_MODE=stellar` gateway, the browser makes a throwaway testnet wallet, funds it with Friendbot and deploys a real channel, so no secret key is ever configured in the web app. Point it at another gateway with `VITE_METER_URL`. To make the credit window easy to hit in a demo, start the gateway with `WINDOW_TOKENS=40 METER_INTERVAL=8`.
 
 Configuration is in `.env.example`.
 

@@ -6,8 +6,8 @@ import { Badge } from '@/components/ui/badge'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Switch } from '@/components/ui/switch'
 import { Logo } from '@/sections/Nav'
-import { meter, useMeter, W, K, PRICE_IN_1K, PRICE_OUT_1K, type Message, type LogKind } from '@/lib/meterSim'
-import { cn, fmtAmount, short } from '@/lib/utils'
+import { GATEWAY_URL, explorerUrl, meter, useMeter, type Message, type LogKind } from '@/lib/meterStore'
+import { cn, fmtUnits, short } from '@/lib/utils'
 
 const SUGGESTIONS = [
   'How does the payment channel work?',
@@ -34,9 +34,9 @@ function Stat({ label, value, tone, sub }: { label: string; value: string; tone?
 
 function MeterPanel() {
   const s = useMeter()
-  const unpaid = s.U - s.S
-  const fill = Math.min(1, unpaid / W)
-  const left = Math.max(0, s.deposit - s.U)
+  const unpaid = s.U > s.S ? s.U - s.S : 0n
+  const fill = s.W > 0n ? Math.min(1, Number((unpaid * 1000n) / s.W) / 1000) : 0
+  const left = s.deposit > s.U ? s.deposit - s.U : 0n
   return (
     <Card>
       <CardHeader>
@@ -49,15 +49,15 @@ function MeterPanel() {
           <span className="text-sm text-muted-foreground">tokens</span>
         </div>
         <div className="grid grid-cols-2 gap-4">
-          <Stat label="consumed U" value={`${fmtAmount(s.U, 5)} XLM`} tone="primary" />
-          <Stat label="signed S" value={`${fmtAmount(s.S, 5)} XLM`} tone="signed" />
-          <Stat label="deposit left" value={`${fmtAmount(left, 4)} XLM`} />
+          <Stat label="consumed U" value={`${fmtUnits(s.U, 5)} XLM`} tone="primary" />
+          <Stat label="signed S" value={`${fmtUnits(s.S, 5)} XLM`} tone="signed" />
+          <Stat label="deposit left" value={`${fmtUnits(left, 4)} XLM`} />
           <Stat label="prompt · completion" value={`${s.promptTokens} · ${s.completionTokens}`} />
         </div>
         <div>
           <div className="flex justify-between font-mono text-[10px] text-muted-foreground">
             <span>unpaid U − S</span>
-            <span className={cn(fill >= 1 && 'text-danger')}>{unpaid.toLocaleString()} / {W.toLocaleString()} (W)</span>
+            <span className={cn(fill >= 1 && 'text-danger')}>{unpaid.toLocaleString()} / {s.W.toLocaleString()} (W)</span>
           </div>
           <div className="mt-1.5 h-2 overflow-hidden rounded-full bg-muted">
             <div
@@ -74,7 +74,7 @@ function MeterPanel() {
           <Switch checked={s.paying} onCheckedChange={meter.setPaying} label="Client signs commitments" />
         </label>
         <p className="font-mono text-[10px] leading-relaxed text-muted-foreground">
-          {fmtAmount(PRICE_IN_1K, 4)} XLM / 1k prompt · {fmtAmount(PRICE_OUT_1K, 4)} XLM / 1k completion · meter every {K} tokens
+          {fmtUnits(s.priceIn1k, 4)} XLM / 1k prompt · {fmtUnits(s.priceOut1k, 4)} XLM / 1k completion · meter every {s.K} tokens
         </p>
       </CardContent>
     </Card>
@@ -85,8 +85,9 @@ function ChannelPanel() {
   const s = useMeter()
   const [deposit, setDeposit] = useState('5')
   const statusTone = s.status === 'open' ? 'signed' : s.status === 'closed' ? 'default' : 'primary'
-  const xlm = Number(deposit)
-  const valid = Number.isFinite(xlm) && xlm >= 0.1 && xlm <= 10000
+  const min = BigInt(s.discovery?.minDeposit ?? '0')
+  const valid = /^\d+(\.\d{1,7})?$/.test(deposit.trim()) && Number(deposit) <= 10000 && unitsOf(deposit) >= min && s.gateway === 'online'
+  const stellar = s.mode === 'stellar'
 
   return (
     <Card>
@@ -104,7 +105,7 @@ function ChannelPanel() {
               key="open"
               initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -8 }}
               transition={{ duration: 0.3, ease }}
-              onSubmit={(e) => { e.preventDefault(); if (valid) meter.open(xlm) }}
+              onSubmit={(e) => { e.preventDefault(); if (valid) void meter.open(deposit.trim()) }}
               className="space-y-3"
             >
               <label className="block text-sm">
@@ -122,19 +123,22 @@ function ChannelPanel() {
                 </div>
               </label>
               <Button type="submit" className="w-full" disabled={!valid || s.status === 'opening'}>
-                {s.status === 'opening' ? <><Loader2 className="animate-spin" /> Deploying channel…</> : 'Open channel'}
+                {s.status === 'opening' ? <><Loader2 className="animate-spin" /> {s.opening ?? 'Deploying channel…'}</> : 'Open channel'}
               </Button>
-              <p className="font-mono text-[10px] text-muted-foreground">Transaction 1 of 2. Unused deposit is refunded on close.</p>
+              <p className="font-mono text-[10px] text-muted-foreground">
+                Transaction 1 of 2. Unused deposit is refunded on close.{' '}
+                {stellar ? 'A throwaway testnet wallet is created and funded by Friendbot.' : `Minimum ${fmtUnits(min, 1)} XLM.`}
+              </p>
             </motion.form>
           )}
 
           {(s.status === 'open' || s.status === 'closing') && (
             <motion.div key="live" initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -8 }} transition={{ duration: 0.3, ease }} className="space-y-3">
-              <Row k="contract" v={short(s.channel!, 6, 6)} />
-              <Row k="deposit D" v={`${fmtAmount(s.deposit, 2)} XLM`} />
-              <Row k="deploy tx" v={short(s.deployTx!, 8, 6)} link />
+              <Row k="contract" v={short(s.channel!, 6, 6)} href={stellar ? explorerUrl('contract', s.channel!) : undefined} />
+              <Row k="deposit D" v={`${fmtUnits(s.deposit, 2)} XLM`} />
+              <Row k="deploy tx" v={short(s.deployTx!, 8, 6)} href={stellar ? explorerUrl('tx', s.deployTx!) : undefined} />
               <Row k="on-chain txs" v={`${s.txCount} of 2`} />
-              <Button variant="outline" className="w-full" onClick={meter.close} disabled={s.busy || s.status === 'closing'}>
+              <Button variant="outline" className="w-full" onClick={() => void meter.close()} disabled={s.busy || s.status === 'closing'}>
                 {s.status === 'closing' ? <><Loader2 className="animate-spin" /> Settling…</> : 'Close and settle'}
               </Button>
             </motion.div>
@@ -144,16 +148,16 @@ function ChannelPanel() {
             <motion.div key="closed" initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.4, ease }} className="space-y-4">
               <div>
                 <div className="flex h-3 overflow-hidden rounded-full bg-muted">
-                  <motion.div className="h-full bg-signed" initial={{ width: 0 }} animate={{ width: `${((s.paid ?? 0) / s.deposit) * 100}%` }} transition={{ duration: 1, ease }} />
-                  <motion.div className="h-full bg-foreground/30" initial={{ width: 0 }} animate={{ width: `${((s.refunded ?? 0) / s.deposit) * 100}%` }} transition={{ duration: 1, delay: 0.2, ease }} />
+                  <motion.div className="h-full bg-signed" initial={{ width: 0 }} animate={{ width: `${pct(s.paid ?? 0n, s.deposit)}%` }} transition={{ duration: 1, ease }} />
+                  <motion.div className="h-full bg-foreground/30" initial={{ width: 0 }} animate={{ width: `${pct(s.refunded ?? 0n, s.deposit)}%` }} transition={{ duration: 1, delay: 0.2, ease }} />
                 </div>
                 <div className="mt-3 grid grid-cols-2 gap-4">
-                  <Stat label="paid to gateway" value={`${fmtAmount(s.paid ?? 0, 5)} XLM`} tone="signed" />
-                  <Stat label="refunded to you" value={`${fmtAmount(s.refunded ?? 0, 5)} XLM`} />
+                  <Stat label="paid to gateway" value={`${fmtUnits(s.paid ?? 0n, 5)} XLM`} tone="signed" />
+                  <Stat label="refunded to you" value={`${fmtUnits(s.refunded ?? 0n, 5)} XLM`} />
                 </div>
               </div>
-              <Row k="close tx" v={short(s.closeTx!, 8, 6)} link />
-              <Row k="on-chain txs" v="2 of 2" />
+              <Row k="close tx" v={s.closeTx ? short(s.closeTx, 8, 6) : 'none (nothing signed)'} href={stellar && s.closeTx ? explorerUrl('tx', s.closeTx) : undefined} />
+              <Row k="on-chain txs" v={`${s.txCount} of 2`} />
               <Button variant="outline" className="w-full" onClick={meter.reset}><RotateCcw /> New session</Button>
             </motion.div>
           )}
@@ -163,14 +167,27 @@ function ChannelPanel() {
   )
 }
 
-function Row({ k, v, link }: { k: string; v: string; link?: boolean }) {
+function unitsOf(xlm: string): bigint {
+  const [w = '0', f = ''] = xlm.trim().split('.')
+  return BigInt(w || '0') * 10_000_000n + BigInt((f + '0000000').slice(0, 7))
+}
+
+function pct(part: bigint, whole: bigint): number {
+  return whole > 0n ? Number((part * 10_000n) / whole) / 100 : 0
+}
+
+function Row({ k, v, href }: { k: string; v: string; href?: string | undefined }) {
   return (
     <div className="flex items-center justify-between gap-3 font-mono text-xs">
       <span className="text-muted-foreground">{k}</span>
-      <span className="flex items-center gap-1.5 text-foreground">
-        {v}
-        {link && <ExternalLink className="size-3 text-muted-foreground" aria-label="explorer link available on testnet" />}
-      </span>
+      {href ? (
+        <a href={href} target="_blank" rel="noreferrer" className="flex items-center gap-1.5 text-foreground underline-offset-4 hover:text-primary hover:underline">
+          {v}
+          <ExternalLink className="size-3 text-muted-foreground" aria-label="open in Stellar Expert" />
+        </a>
+      ) : (
+        <span className="text-foreground">{v}</span>
+      )}
     </div>
   )
 }
@@ -193,7 +210,11 @@ function EventLog() {
               {s.log.map((l) => (
                 <motion.li key={l.id} layout initial={{ opacity: 0, x: -6 }} animate={{ opacity: 1, x: 0 }} transition={{ duration: 0.25 }} className="flex gap-2">
                   <span className="shrink-0 text-muted-foreground/50">{new Date(l.at).toLocaleTimeString('en-GB')}</span>
-                  <span className={LOG_TONE[l.kind]}>{l.text}</span>
+                  {l.href ? (
+                    <a href={l.href} target="_blank" rel="noreferrer" className={cn(LOG_TONE[l.kind], 'underline-offset-4 hover:underline')}>{l.text} ↗</a>
+                  ) : (
+                    <span className={LOG_TONE[l.kind]}>{l.text}</span>
+                  )}
                 </motion.li>
               ))}
             </AnimatePresence>
@@ -223,7 +244,7 @@ function Bubble({ m }: { m: Message }) {
       <div className="mt-2 flex flex-wrap items-center gap-2 font-mono text-[11px] text-muted-foreground">
         <span>{m.completionTokens} tokens</span>
         <span>·</span>
-        <span className="text-primary">{fmtAmount(m.cost, 6)} XLM</span>
+        <span className="text-primary">{fmtUnits(m.cost, 7)} XLM</span>
         {m.note && <Badge variant={m.status === 'paused' ? 'primary' : 'danger'}>{m.note}</Badge>}
       </div>
     </motion.div>
@@ -240,14 +261,14 @@ function Chat() {
 
   const submit = (text: string) => {
     if (!canSend || !text.trim()) return
-    meter.send(text.trim())
+    void meter.send(text.trim())
     setInput('')
   }
 
   return (
     <Card className="flex min-h-[60vh] flex-col lg:min-h-0">
       <CardHeader className="border-b border-border pb-4">
-        <CardTitle>Chat · meter/mock</CardTitle>
+        <CardTitle>Chat · {s.model || 'meter'}</CardTitle>
         <span className="font-mono text-[11px] text-muted-foreground">OpenAI-compatible stream</span>
       </CardHeader>
       <div className="min-h-0 flex-1 overflow-y-auto px-5 py-6">
@@ -255,12 +276,14 @@ function Chat() {
           <div className="flex h-full flex-col items-center justify-center text-center">
             <motion.div initial={{ opacity: 0, scale: 0.96 }} animate={{ opacity: 1, scale: 1 }} transition={{ duration: 0.6, ease }}>
               <p className="font-display text-3xl font-semibold tracking-tight">
-                {s.status === 'open' ? 'Ask anything. Watch the meter.' : 'Open a channel to start.'}
+                {s.gateway === 'offline' ? 'Gateway offline.' : s.status === 'open' ? 'Ask anything. Watch the meter.' : 'Open a channel to start.'}
               </p>
               <p className="mx-auto mt-3 max-w-sm text-sm text-muted-foreground">
-                {s.status === 'open'
-                  ? `Every ${K} tokens the gateway reports cost and your client signs for what it received.`
-                  : 'Pick a deposit in the Channel panel. It is the first of only two transactions.'}
+                {s.gateway === 'offline'
+                  ? <>Start it with <code className="font-mono text-foreground">pnpm gateway</code>, then <button className="underline underline-offset-4 hover:text-foreground" onClick={() => void meter.connect()}>retry</button>. Looking for {GATEWAY_URL}.</>
+                  : s.status === 'open'
+                    ? `Every ${s.K} tokens the gateway reports cost and your client signs for what it received.`
+                    : 'Pick a deposit in the Channel panel. It is the first of only two transactions.'}
               </p>
             </motion.div>
             {s.status === 'open' && (
@@ -305,7 +328,8 @@ function Chat() {
 }
 
 export default function Console() {
-  useEffect(() => { window.scrollTo(0, 0) }, [])
+  const s = useMeter()
+  useEffect(() => { window.scrollTo(0, 0); void meter.connect() }, [])
   return (
     <div className="flex min-h-screen flex-col lg:h-screen">
       <header className="flex items-center justify-between gap-4 border-b border-border px-4 py-3 sm:px-6">
@@ -317,8 +341,10 @@ export default function Console() {
           <span className="hidden font-mono text-xs text-muted-foreground sm:inline">/ console</span>
         </div>
         <div className="flex items-center gap-2">
-          <Badge variant="primary">testnet</Badge>
-          <Badge>simulated in browser</Badge>
+          <Badge variant={s.gateway === 'online' ? 'signed' : s.gateway === 'offline' ? 'danger' : 'default'}>
+            gateway {s.gateway}
+          </Badge>
+          {s.mode && <Badge variant="primary">{s.mode === 'stellar' ? 'stellar testnet' : 'local chain'}</Badge>}
         </div>
       </header>
       <motion.main

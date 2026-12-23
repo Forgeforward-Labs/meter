@@ -14,7 +14,10 @@ export interface GuardConfig {
 
 /** Spending guard: every check runs before any signature (SDK-4). */
 export class Guard {
-  constructor(readonly cfg: GuardConfig) {}
+  readonly cfg: GuardConfig
+  constructor(cfg: GuardConfig) {
+    this.cfg = cfg
+  }
 
   checkPayee(d: Discovery): void {
     if (this.cfg.payees.length > 0 && !this.cfg.payees.includes(d.payee)) throw new PayeeNotAllowedError(d.payee)

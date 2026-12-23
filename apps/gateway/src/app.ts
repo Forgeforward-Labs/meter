@@ -93,7 +93,8 @@ export function createApp(d: AppDeps) {
   })
   const allowOpen = limiter(cfg.SESSION_OPEN_PER_MIN)
   const app = new Hono()
-  app.use('*', cors({ origin: cfg.CORS_ORIGIN, allowHeaders: ['content-type', 'authorization', METER_SESSION_HEADER], exposeHeaders: ['x-meter-consumed', 'x-meter-signed'] }))
+  // No allowHeaders list: Hono reflects the requested headers, so SDKs that add their own (OpenAI's x-stainless-*) work from browsers.
+  app.use('*', cors({ origin: cfg.CORS_ORIGIN, exposeHeaders: ['x-meter-consumed', 'x-meter-signed'] }))
 
   const discovery: Discovery = {
     version: 1,
