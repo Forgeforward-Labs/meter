@@ -51,6 +51,17 @@ The console reads the gateway's `/.well-known/meter`. Against a local gateway it
 
 Configuration is in `.env.example`.
 
+### Real model with Ollama (optional)
+
+The default model is a deterministic mock, so the demo needs no API key. To answer with a real model locally:
+
+```bash
+brew install ollama && ollama serve        # in its own terminal
+ollama pull qwen2.5:0.5b                   # about 400 MB
+```
+
+Then in `.env`: `MODEL_BACKEND=openai`, `UPSTREAM_BASE_URL=http://localhost:11434/v1`, `UPSTREAM_MODEL=qwen2.5:0.5b`. Any OpenAI-compatible upstream works the same way. Billing always uses Meter's own token count, never the upstream's usage numbers.
+
 ## What is mocked or unfinished
 
 - Uses `@stellar/stellar-sdk` 16.4.x: 15.x cannot decode current testnet ledgers, and 17.x rewrote the XDR API that `@stellar/mpp` 0.7.1 depends on (the peer-dependency warning is expected).

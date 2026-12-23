@@ -27,6 +27,8 @@ export const ConfigSchema = z.object({
   MODEL_BACKEND: z.enum(['mock', 'openai']).default('mock'),
   UPSTREAM_BASE_URL: z.string().default('https://openrouter.ai/api/v1'),
   UPSTREAM_API_KEY: Opt,
+  /** model name sent upstream for every Meter model (e.g. llama3.2:3b for Ollama); overrides the per-model `upstream` */
+  UPSTREAM_MODEL: Opt,
   /** JSON array of {id, priceIn1k, priceOut1k, upstream?}; overrides the default price list */
   MODELS: Opt,
   MOCK_TOKEN_MS: z.coerce.number().int().nonnegative().default(20),
@@ -48,7 +50,7 @@ export interface ModelConfig {
 
 export const DEFAULT_MODELS: ModelConfig[] = [
   // 0.0005 XLM / 1k prompt, 0.002 XLM / 1k completion
-  { id: 'meter-mock-1', priceIn1k: 5_000n, priceOut1k: 20_000n, upstream: 'meta-llama/llama-3.1-8b-instruct' },
+  { id: 'meter-chat-1', priceIn1k: 5_000n, priceOut1k: 20_000n, upstream: 'meta-llama/llama-3.1-8b-instruct' },
 ]
 
 const ModelsJson = z.array(
@@ -56,8 +58,12 @@ const ModelsJson = z.array(
 )
 
 export function loadModels(cfg: Config): ModelConfig[] {
-  if (!cfg.MODELS) return DEFAULT_MODELS
-  return ModelsJson.parse(JSON.parse(cfg.MODELS)).map((m) => ({
+  const models = cfg.MODELS ? parseModels(cfg.MODELS) : DEFAULT_MODELS
+  return cfg.UPSTREAM_MODEL ? models.map((m) => ({ ...m, upstream: cfg.UPSTREAM_MODEL })) : models
+}
+
+function parseModels(json: string): ModelConfig[] {
+  return ModelsJson.parse(JSON.parse(json)).map((m) => ({
     id: m.id,
     priceIn1k: BigInt(m.priceIn1k),
     priceOut1k: BigInt(m.priceOut1k),

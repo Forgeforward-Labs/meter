@@ -87,6 +87,7 @@ describe('full metered session', () => {
     const d = await (await gw.fetch(`${GW}/.well-known/meter`)).json()
     expect(d.payee).toBe(gw.payee)
     expect(d.window).toBe(gw.settings.window.toString())
+    expect(d.backend).toBe('mock')
   })
 })
 

@@ -38,6 +38,7 @@ export interface State {
   discovery: Discovery | null
   mode: 'local' | 'stellar' | null
   model: string
+  backend: string
   W: bigint
   K: number
   priceIn1k: bigint
@@ -63,7 +64,7 @@ export interface State {
 }
 
 const initial: State = {
-  gateway: 'connecting', discovery: null, mode: null, model: '', W: 0n, K: 0, priceIn1k: 0n, priceOut1k: 0n,
+  gateway: 'connecting', discovery: null, mode: null, model: '', backend: '', W: 0n, K: 0, priceIn1k: 0n, priceOut1k: 0n,
   status: 'none', deposit: 0n, U: 0n, S: 0n, promptTokens: 0, completionTokens: 0,
   paying: true, busy: false, messages: [], log: [], txCount: 0,
 }
@@ -109,7 +110,7 @@ class MeterStore {
       const d = (await res.json()) as Discovery
       const m = d.models[0]!
       this.set({
-        gateway: 'online', discovery: d, mode: d.channelMode, model: m.id,
+        gateway: 'online', discovery: d, mode: d.channelMode, model: m.id, backend: d.backend ?? '',
         W: BigInt(d.window), K: d.meterInterval, priceIn1k: BigInt(m.priceIn1k), priceOut1k: BigInt(m.priceOut1k),
       })
     } catch {
@@ -121,8 +122,8 @@ class MeterStore {
     this.abort?.abort()
     this.client = null
     this.ai = null
-    const { gateway, discovery, mode, model, W, K, priceIn1k, priceOut1k, paying } = this.state
-    this.state = { ...initial, gateway, discovery, mode, model, W, K, priceIn1k, priceOut1k, paying }
+    const { gateway, discovery, mode, model, backend, W, K, priceIn1k, priceOut1k, paying } = this.state
+    this.state = { ...initial, gateway, discovery, mode, model, backend, W, K, priceIn1k, priceOut1k, paying }
     this.listeners.forEach((l) => l())
   }
 

@@ -269,7 +269,9 @@ function Chat() {
     <Card className="flex min-h-[60vh] flex-col lg:min-h-0">
       <CardHeader className="border-b border-border pb-4">
         <CardTitle>Chat · {s.model || 'meter'}</CardTitle>
-        <span className="font-mono text-[11px] text-muted-foreground">OpenAI-compatible stream</span>
+        <span className="font-mono text-[11px] text-muted-foreground">
+          {s.backend === 'mock' ? 'mock model (canned answers)' : s.backend ? s.backend.replace(/^openai:/, '') : 'OpenAI-compatible stream'}
+        </span>
       </CardHeader>
       <div className="min-h-0 flex-1 overflow-y-auto px-5 py-6">
         {s.messages.length === 0 ? (

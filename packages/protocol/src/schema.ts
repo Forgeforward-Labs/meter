@@ -27,6 +27,8 @@ export const Discovery = z.object({
   meterInterval: z.number().int().positive(),
   minDeposit: Amount,
   channelMode: z.enum(['local', 'stellar']),
+  /** what answers: `mock`, or `openai:<upstream model>` */
+  backend: z.string().optional(),
   channelWasmHash: z.string().nullable(),
 })
 export type Discovery = z.infer<typeof Discovery>

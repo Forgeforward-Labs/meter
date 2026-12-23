@@ -108,6 +108,7 @@ export function createApp(d: AppDeps) {
     meterInterval: cfg.METER_INTERVAL,
     minDeposit: cfg.MIN_DEPOSIT.toString(),
     channelMode: d.channels.mode,
+    backend: d.backend.name === 'mock' ? 'mock' : `${d.backend.name}:${d.models[0]?.upstream ?? 'default'}`,
     channelWasmHash: d.channels.wasmHash,
   }
 
