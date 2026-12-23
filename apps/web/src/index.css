@@ -76,3 +76,27 @@ html.lenis, html.lenis body { height: auto; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; }
 }
+
+/* Markdown in chat: inline code only (code inside <pre> keeps the block style) */
+.md :not(pre) > code {
+  border-radius: 0.25rem;
+  background: var(--muted);
+  padding: 0.1rem 0.35rem;
+  font-family: var(--font-mono);
+  font-size: 0.85em;
+  color: var(--primary);
+}
+.md pre code { background: transparent; padding: 0; }
+
+/* Syntax highlighting (highlight.js classes), in Meter's palette */
+.hljs-keyword, .hljs-selector-tag, .hljs-built_in, .hljs-type, .hljs-literal { color: var(--primary); }
+.hljs-string, .hljs-regexp, .hljs-attr, .hljs-symbol, .hljs-template-variable { color: var(--signed); }
+.hljs-number, .hljs-bullet, .hljs-link { color: #f6a96b; }
+.hljs-title, .hljs-title.function_, .hljs-section { color: #9ec5ff; }
+.hljs-title.class_, .hljs-class .hljs-title { color: #c7a6ff; }
+.hljs-variable, .hljs-params, .hljs-property { color: var(--foreground); }
+.hljs-comment, .hljs-quote, .hljs-meta { color: var(--muted-foreground); font-style: italic; }
+.hljs-deletion { color: var(--danger); }
+.hljs-addition { color: var(--signed); }
+.hljs-emphasis { font-style: italic; }
+.hljs-strong { font-weight: 600; }

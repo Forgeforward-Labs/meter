@@ -6,6 +6,7 @@ import { Badge } from '@/components/ui/badge'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Switch } from '@/components/ui/switch'
 import { Logo } from '@/sections/Nav'
+import { Markdown } from '@/components/Markdown'
 import { GATEWAY_URL, explorerUrl, meter, useMeter, type Message, type LogKind } from '@/lib/meterStore'
 import { cn, fmtUnits, short } from '@/lib/utils'
 
@@ -229,18 +230,18 @@ function Bubble({ m }: { m: Message }) {
   if (m.role === 'user') {
     return (
       <motion.div initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.35, ease }} className="flex justify-end">
-        <p className="max-w-[80%] rounded-2xl rounded-br-md bg-muted px-4 py-2.5 text-[15px]">{m.text}</p>
+        <p className="max-w-[80%] whitespace-pre-wrap rounded-2xl rounded-br-md bg-muted px-4 py-2.5 text-[15px]">{m.text}</p>
       </motion.div>
     )
   }
   return (
-    <motion.div initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.35, ease }} className="max-w-[88%]">
-      <p className="whitespace-pre-wrap text-[15px] leading-relaxed text-foreground/90">
-        {m.text}
+    <motion.div initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.35, ease }} className="min-w-0 max-w-[88%]">
+      <div className="text-[15px] leading-relaxed text-foreground/90">
+        <Markdown text={m.text} />
         {(m.status === 'streaming' || m.status === 'paused') && (
-          <span className={cn('ml-0.5 inline-block h-4 w-[7px] translate-y-0.5 rounded-[2px] animate-pulse', m.status === 'paused' ? 'bg-danger' : 'bg-primary')} />
+          <span className={cn('mt-1 inline-block h-4 w-[7px] rounded-[2px] animate-pulse', m.status === 'paused' ? 'bg-danger' : 'bg-primary')} />
         )}
-      </p>
+      </div>
       <div className="mt-2 flex flex-wrap items-center gap-2 font-mono text-[11px] text-muted-foreground">
         <span>{m.completionTokens} tokens</span>
         <span>·</span>
@@ -351,7 +352,7 @@ export default function Console() {
       </header>
       <motion.main
         initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={{ duration: 0.5 }}
-        className="grid min-h-0 flex-1 gap-4 p-4 sm:p-6 lg:grid-cols-[1fr_380px]"
+        className="grid min-h-0 flex-1 grid-cols-[minmax(0,1fr)] gap-4 p-4 sm:p-6 lg:grid-cols-[minmax(0,1fr)_380px]"
       >
         <Chat />
         <div className="flex min-h-0 flex-col gap-4 lg:overflow-y-auto">
