@@ -17,7 +17,8 @@ import { randomHex } from './utils'
 import { AGENTS, defaultLanguage, languageReminder, preferredModel, systemPrompt } from './agents'
 import { assertWalletNetwork, connectWallet, disconnectWallet, rememberedWallet, walletError, walletSigner, xlmBalance, type ConnectedWallet } from './wallet'
 
-export const GATEWAY_URL: string = import.meta.env.VITE_METER_URL ?? 'http://localhost:8787'
+export { GATEWAY_URL } from './gateway'
+import { GATEWAY_URL } from './gateway'
 const PAYEES: string[] = (import.meta.env.VITE_METER_PAYEES ?? '').split(',').filter(Boolean)
 const STALL_MS = 700
 

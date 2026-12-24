@@ -6,6 +6,27 @@ import type { SessionRow, Store } from './store'
 import type { ModelConfig } from './config'
 
 /** In-memory view of one open session. The store is the source of truth across restarts. */
+export interface GatewayStats {
+  sessions: number
+  closedSessions: number
+  tokens: number
+  commitments: number
+  /** base units consumed across all sessions */
+  consumed: string
+  /** on-chain transactions: deploys plus closes */
+  transactions: number
+  latest: {
+    tokens: number
+    consumed: string
+    signed: string
+    deposit: string
+    status: string
+    streaming: boolean
+    transactions: number
+    lastActivityAt: number
+  } | null
+}
+
 export class SessionRuntime {
   U: bigint
   S: bigint
@@ -13,6 +34,8 @@ export class SessionRuntime {
   lastSignature: string | null
   status: SessionRow['status']
   activeStreams = 0
+  /** tokens of streams in flight, not yet in the requests table */
+  streamingTokens = 0
   lastActivity: number
   private waiters = new Set<() => void>()
   private chain: Promise<unknown> = Promise.resolve()
@@ -137,6 +160,34 @@ export class SessionManager {
     const rt = new SessionRuntime(row, prices)
     this.live.set(id, rt)
     return rt
+  }
+
+  /** Totals across every session, plus the most recent one (live while it streams). No keys, addresses or signatures. */
+  stats(): GatewayStats {
+    const t = this.d.store.totals()
+    const live = [...this.live.values()]
+    const latestRow = this.d.store.latestSession()
+    const rt = latestRow ? this.live.get(latestRow.id) : undefined
+    const latest = latestRow && {
+      tokens: this.d.store.sessionTokens(latestRow.id) + (rt?.streamingTokens ?? 0),
+      consumed: (rt?.U ?? BigInt(latestRow.consumed)).toString(),
+      signed: (rt?.S ?? BigInt(latestRow.signed)).toString(),
+      deposit: latestRow.deposit,
+      status: rt?.status ?? latestRow.status,
+      streaming: (rt?.activeStreams ?? 0) > 0,
+      transactions: latestRow.status === 'closed' ? 2 : 1,
+      lastActivityAt: rt?.lastActivity ?? latestRow.last_activity_at,
+    }
+    return {
+      sessions: t.sessions,
+      closedSessions: t.closed,
+      tokens: t.tokens + live.reduce((n, r) => n + r.streamingTokens, 0),
+      commitments: t.commitments,
+      consumed: t.consumed.toString(),
+      // one deploy per session, one close per settled session
+      transactions: t.sessions + t.closed,
+      latest: latest ?? null,
+    }
   }
 
   view(rt: SessionRuntime): SessionView {

@@ -157,6 +157,27 @@ export class Store {
       .run(r)
   }
 
+  totals(): { sessions: number; closed: number; tokens: number; commitments: number; consumed: bigint } {
+    const sessions = this.db.prepare('SELECT consumed, status FROM sessions').all() as { consumed: string; status: string }[]
+    const tokens = (this.db.prepare('SELECT COALESCE(SUM(prompt_tokens + completion_tokens), 0) AS n FROM requests').get() as { n: number }).n
+    const commitments = (this.db.prepare('SELECT COUNT(*) AS n FROM commitments').get() as { n: number }).n
+    return {
+      sessions: sessions.length,
+      closed: sessions.filter((r) => r.status === 'closed').length,
+      tokens,
+      commitments,
+      consumed: sessions.reduce((sum, r) => sum + BigInt(r.consumed), 0n),
+    }
+  }
+
+  latestSession(): SessionRow | undefined {
+    return this.db.prepare('SELECT * FROM sessions ORDER BY last_activity_at DESC, created_at DESC LIMIT 1').get() as SessionRow | undefined
+  }
+
+  sessionTokens(sessionId: string): number {
+    return (this.db.prepare('SELECT COALESCE(SUM(prompt_tokens + completion_tokens), 0) AS n FROM requests WHERE session_id = ?').get(sessionId) as { n: number }).n
+  }
+
   countRequests(sessionId: string): number {
     return (this.db.prepare('SELECT COUNT(*) AS n FROM requests WHERE session_id = ?').get(sessionId) as { n: number }).n
   }

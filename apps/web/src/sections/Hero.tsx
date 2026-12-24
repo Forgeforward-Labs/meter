@@ -4,16 +4,18 @@ import { ArrowRight } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { RiseText } from '@/components/Reveal'
+import { useGatewayStats } from '@/lib/gatewayStats'
+import { fmtUnits } from '@/lib/utils'
 
 const HeroScene = lazy(() => import('@/components/HeroScene'))
 
-/** A looping, self-contained meter so the hero shows the product working. */
-function LiveMeter() {
+/** An example meter that loops when no gateway is reachable. Prices match the default model. */
+function useExampleMeter(enabled: boolean) {
   const reduced = useReducedMotion()
   const [m, setM] = useState({ tokens: 0, U: 0, S: 0 })
   const acc = useRef(0)
   useAnimationFrame((_, dt) => {
-    if (reduced) return
+    if (reduced || !enabled) return
     acc.current += dt
     if (acc.current < 28) return
     acc.current = 0
@@ -25,8 +27,25 @@ function LiveMeter() {
       return { tokens, U, S }
     })
   })
-  const shown = reduced ? { tokens: 1280, U: 25600, S: 25600 } : m
-  const fill = Math.min(1, (shown.U - shown.S) / 5120)
+  return reduced ? { tokens: 1280, U: 25600, S: 25600 } : m
+}
+
+/** The gateway's most recent session, live while it streams; an example loop when there is none. */
+function LiveMeter() {
+  const stats = useGatewayStats()
+  const latest = stats?.latest ?? null
+  const example = useExampleMeter(!latest)
+  const shown = latest
+    ? { tokens: latest.tokens, U: BigInt(latest.consumed), S: BigInt(latest.signed), W: BigInt(stats!.window), txs: latest.transactions }
+    : { tokens: example.tokens, U: BigInt(example.U), S: BigInt(example.S), W: 5120n, txs: 2 }
+  const unpaid = shown.U > shown.S ? shown.U - shown.S : 0n
+  const fill = shown.W > 0n ? Math.min(1, Number((unpaid * 1000n) / shown.W) / 1000) : 0
+  const title = !latest ? 'Example session' : latest.streaming ? 'Live session' : 'Latest session'
+  const state = !latest
+    ? { label: 'example', live: false }
+    : latest.streaming
+      ? { label: 'streaming', live: true }
+      : { label: latest.status === 'closed' ? 'settled' : 'open · idle', live: false }
 
   return (
     <motion.div
@@ -34,16 +53,16 @@ function LiveMeter() {
       animate={{ opacity: 1, y: 0, scale: 1 }}
       transition={{ duration: 1, delay: 0.9, ease: [0.16, 1, 0.3, 1] }}
       className="w-full max-w-[340px] rounded-2xl border border-border bg-card/70 p-5 shadow-[0_30px_80px_-30px_rgba(0,0,0,0.8)] backdrop-blur-xl"
-      aria-label="Example metered session"
+      aria-label={latest ? "Latest metered session on this gateway" : "Example metered session"}
     >
       <div className="flex items-center justify-between">
-        <span className="font-mono text-[11px] uppercase tracking-[0.14em] text-muted-foreground">Live session</span>
-        <span className="flex items-center gap-1.5 font-mono text-[11px] text-signed">
+        <span className="font-mono text-[11px] uppercase tracking-[0.14em] text-muted-foreground">{title}</span>
+        <span className={`flex items-center gap-1.5 font-mono text-[11px] ${state.live ? 'text-signed' : 'text-muted-foreground'}`}>
           <span className="relative flex size-2">
-            <span className="absolute inline-flex size-full animate-ping rounded-full bg-signed opacity-60" />
-            <span className="relative inline-flex size-2 rounded-full bg-signed" />
+            {state.live && <span className="absolute inline-flex size-full animate-ping rounded-full bg-signed opacity-60" />}
+            <span className={`relative inline-flex size-2 rounded-full ${state.live ? 'bg-signed' : 'bg-muted-foreground/60'}`} />
           </span>
-          streaming
+          {state.label}
         </span>
       </div>
       <div className="mt-4 font-display text-4xl font-semibold tabular tracking-tight">
@@ -53,11 +72,11 @@ function LiveMeter() {
       <dl className="mt-4 grid grid-cols-2 gap-3 font-mono text-xs">
         <div>
           <dt className="text-muted-foreground">consumed U</dt>
-          <dd className="tabular mt-0.5 text-primary">{(shown.U / 1e7).toFixed(5)} XLM</dd>
+          <dd className="tabular mt-0.5 text-primary">{fmtUnits(shown.U, 5)} XLM</dd>
         </div>
         <div>
           <dt className="text-muted-foreground">signed S</dt>
-          <dd className="tabular mt-0.5 text-signed">{(shown.S / 1e7).toFixed(5)} XLM</dd>
+          <dd className="tabular mt-0.5 text-signed">{fmtUnits(shown.S, 5)} XLM</dd>
         </div>
       </dl>
       <div className="mt-4">
@@ -69,8 +88,8 @@ function LiveMeter() {
         </div>
       </div>
       <div className="mt-4 flex items-center justify-between border-t border-border pt-3 font-mono text-xs">
-        <span className="text-muted-foreground">on-chain transactions</span>
-        <span className="text-foreground">2</span>
+        <span className="text-muted-foreground">{stats?.channelMode === 'local' && latest ? 'transactions (simulated chain)' : 'on-chain transactions'}</span>
+        <span className="text-foreground">{shown.txs}</span>
       </div>
     </motion.div>
   )

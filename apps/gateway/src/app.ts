@@ -125,6 +125,7 @@ export function createApp(d: AppDeps) {
 
   app.get('/.well-known/meter', (c) => c.json(discovery))
   app.get('/healthz', (c) => c.json({ ok: true }))
+  app.get('/v1/stats', (c) => c.json({ channelMode: d.channels.mode, ...mgr.stats() }))
   app.get('/v1/models', (c) =>
     c.json({ object: 'list', data: d.models.map((m) => ({ id: m.id, object: 'model', created: 0, owned_by: 'meter' })) }),
   )

@@ -7,6 +7,7 @@ import { mockAnswer } from '../src/backends/mock'
 import { Store } from '../src/store'
 import { GW, MODEL, makeClient, makeGateway } from './harness'
 import type { Backend } from '../src/backends/types'
+import type { GatewayStats } from '../src/sessions'
 
 const D = 10_000_000n // 1 XLM
 
@@ -51,6 +52,28 @@ describe('full metered session', () => {
     expect(gw.channels.txCount).toBe(2) // NF-1: deploy + close
     const ch = gw.channels.get(ledger.channel)!
     expect(ch.payouts).toEqual({ recipient: ledger.U, funder: D - ledger.U })
+  })
+
+  it('GET /v1/stats reports real totals and the latest session, with no keys or addresses', async () => {
+    const gw = makeGateway({ WINDOW_TOKENS: '256', METER_INTERVAL: '32' })
+    const stats = async () => (await (await gw.fetch(`${GW}/v1/stats`)).json()) as GatewayStats
+    expect(await stats()).toMatchObject({ sessions: 0, tokens: 0, transactions: 0, latest: null })
+
+    const client = makeClient(gw)
+    const ledger = await client.openSession({ deposit: D })
+    const stream = await openai(client).chat.completions.create({ model: MODEL, stream: true, messages: [{ role: 'user', content: 'what is a channel?' }] })
+    for await (const _ of stream) void _
+    const rows = gw.store.db.prepare('SELECT prompt_tokens + completion_tokens AS n FROM requests').all() as { n: number }[]
+    const tokens = rows.reduce((a, r) => a + r.n, 0)
+
+    const open = await stats()
+    expect(open).toMatchObject({ sessions: 1, closedSessions: 0, tokens, transactions: 1, consumed: ledger.U.toString() })
+    expect(open.latest).toMatchObject({ tokens, consumed: ledger.U.toString(), signed: ledger.S.toString(), status: 'open', streaming: false, transactions: 1 })
+    expect(open.commitments).toBeGreaterThan(0)
+    expect(JSON.stringify(open)).not.toContain(ledger.channel)
+
+    await client.closeSession()
+    expect(await stats()).toMatchObject({ sessions: 1, closedSessions: 1, transactions: 2, latest: { status: 'closed', transactions: 2 } })
   })
 
   it('close waits for in-flight commitments when the chain is slow', async () => {

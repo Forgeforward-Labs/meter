@@ -89,6 +89,7 @@ export async function* metered(
   })
 
   rt.activeStreams++
+  rt.streamingTokens += p.promptTokens
   const gen = deps.backend.generate({
     model: input.model,
     upstreamModel: input.upstreamModel,
@@ -153,6 +154,7 @@ export async function* metered(
 
       rt.U += add
       completion += n
+      rt.streamingTokens += n
       yield { type: 'delta', text }
       const b = Math.floor(completion / s.interval)
       if (b > bucket) {
@@ -179,6 +181,7 @@ export async function* metered(
       started_at: p.startedAt,
       ended_at: Date.now(),
     })
+    rt.streamingTokens -= p.promptTokens + completion
   }
   yield { type: 'meter', event: event(true, finish) }
   return finish
