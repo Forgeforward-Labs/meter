@@ -15,7 +15,8 @@ const ai = new OpenAI({ baseURL: `${gatewayUrl}/v1`, apiKey: 'x', fetch: meter.f
 | Protocol: bigint pricing, window rules, commitment bytes (match `@stellar/mpp`) | done, tested |
 | Gateway: OpenAI-compatible SSE + JSON, sessions, metering, credit window, 402, commitments, close, idle close, SQLite | done, tested |
 | SDK: `fetch` wrapper for the OpenAI SDK, token-count check, guard, 402 retry, close | done, tested |
-| Model backends: mock, any OpenAI-compatible upstream | done |
+| Model backends: mock, Ollama, OpenRouter, any OpenAI-compatible upstream; several models at once, each with its own price | done, tested |
+| Console: agent presets, model picker, reply language | done |
 | Channel: local fake chain (dev/tests) | done |
 | Channel: Stellar testnet deploy, verify, close | done, verified on testnet (`pnpm e2e:testnet`) |
 | Web console on the SDK: chat, live meter, channel panel, stop-paying toggle, explorer links | done; tested in local mode and on testnet from the browser |
@@ -64,16 +65,30 @@ The console reads the gateway's `/.well-known/meter`. Against a local gateway it
 
 Configuration is in `.env.example`.
 
-### Real model with Ollama (optional)
+### Real models: Ollama, OpenRouter and Claude (optional)
 
-The default model is a deterministic mock, so the demo needs no API key. To answer with a real model locally:
+The default model is a deterministic mock, so the demo needs no API key. The gateway can serve several real models at once, each routed to its own backend and priced on its own:
 
 ```bash
 brew install ollama && ollama serve        # in its own terminal
 ollama pull qwen2.5:0.5b                   # about 400 MB
 ```
 
-Then in `.env`: `MODEL_BACKEND=openai`, `UPSTREAM_BASE_URL=http://localhost:11434/v1`, `UPSTREAM_MODEL=qwen2.5:0.5b`. Any OpenAI-compatible upstream works the same way. Billing always uses Meter's own token count, never the upstream's usage numbers.
+With Ollama running, the gateway offers every chat model it has installed, as `ollama/<name>`. For the rest, in `.env`:
+
+```bash
+OLLAMA_MODELS=qwen2.5:0.5b                 # optional; pin the Ollama models instead of using all installed ones
+OPENROUTER_API_KEY=sk-or-...               # optional; adds three free models (liquid/lfm-3-1.7b, nvidia/nemotron-3.5-lightning, openrouter/free)
+OPENROUTER_MODELS=                         # optional; pick other OpenRouter models
+ANTHROPIC_API_KEY=sk-ant-...               # optional; adds claude/claude-opus-5-6 through the Anthropic SDK
+CLAUDE_MODELS=                             # optional; pick other Claude models
+```
+
+For Claude on your own machine you can skip the key: run `ant auth login` (ant CLI: https://platform.claude.com/docs/en/cli-sdks-libraries/cli/quickstart), then set only `CLAUDE_MODELS=claude-opus-5-6`. Claude replies run at low effort, with server-side refusal fallbacks on, and are priced ten times the free providers. Whenever a real provider is on, a `demo/meter-mock` model with canned answers is offered too.
+
+`MODELS` (JSON) sets ids, prices and backends by hand. The credit window is sized by the most expensive model, and each request is charged at its own model's price. Billing always uses Meter's own token count, never the upstream's usage numbers.
+
+In the console, pick an **agent** (Assistant, Coder, Tutor, Stellar guide: each a system prompt and a preferred model), a **provider** (Ollama, OpenRouter, Claude or Demo; ones that are off are listed with how to turn them on), a **model** from that provider, and the **reply language**. The language is stated as a rule in the system prompt, which keeps small models such as qwen2.5:0.5b from drifting into Chinese. The system prompt is sent with every request, so it is metered as prompt tokens like the rest.
 
 ## What is mocked or unfinished
 

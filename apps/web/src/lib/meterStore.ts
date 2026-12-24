@@ -11,9 +11,10 @@
 import { useSyncExternalStore } from 'react'
 import OpenAI from 'openai'
 import { Keypair } from '@stellar/stellar-sdk'
-import { FINISH_PAYMENT_REQUIRED, toBaseUnits, type Discovery } from '@meter/protocol'
+import { FINISH_PAYMENT_REQUIRED, toBaseUnits, type Discovery, type ModelPrice } from '@meter/protocol'
 import { MeterClient, devChannelOpener, friendbot, stellarChannelOpener, type ChannelOpener, type TxSigner } from '@meter/sdk'
 import { randomHex } from './utils'
+import { AGENTS, defaultLanguage, languageReminder, preferredModel, systemPrompt } from './agents'
 import { assertWalletNetwork, connectWallet, disconnectWallet, rememberedWallet, walletError, walletSigner, xlmBalance, type ConnectedWallet } from './wallet'
 
 export const GATEWAY_URL: string = import.meta.env.VITE_METER_URL ?? 'http://localhost:8787'
@@ -38,6 +39,9 @@ export interface Message {
   completionTokens: number
   cost: bigint
   note?: string
+  /** model and agent that answered (assistant messages) */
+  model?: string
+  agent?: string
 }
 export type LogKind = 'meter' | 'commit' | 'tx' | 'info' | 'warn'
 export interface LogEntry { id: string; at: number; kind: LogKind; text: string; href?: string }
@@ -46,7 +50,12 @@ export interface State {
   gateway: 'connecting' | 'online' | 'offline'
   discovery: Discovery | null
   mode: 'local' | 'stellar' | null
+  /** every model the gateway offers, with its price and backend */
+  models: ModelPrice[]
+  /** selected model id; priceIn1k/priceOut1k below are its prices */
   model: string
+  agent: string
+  language: string
   backend: string
   W: bigint
   K: number
@@ -75,12 +84,23 @@ export interface State {
   txCount: number
 }
 
+interface Prefs { model?: string; agent?: string; language?: string }
+const PREFS_KEY = 'meter.prefs'
+function prefs(): Prefs {
+  try { return JSON.parse(localStorage.getItem(PREFS_KEY) ?? '{}') as Prefs } catch { return {} }
+}
+function savePrefs(p: Prefs) {
+  try { localStorage.setItem(PREFS_KEY, JSON.stringify({ ...prefs(), ...p })) } catch { /* storage unavailable */ }
+}
+const agentById = (id: string) => AGENTS.find((a) => a.id === id) ?? AGENTS[0]!
+
 const initial: State = {
-  gateway: 'connecting', discovery: null, mode: null, model: '', backend: '', W: 0n, K: 0, priceIn1k: 0n, priceOut1k: 0n,
+  gateway: 'connecting', discovery: null, mode: null, models: [], model: '', agent: prefs().agent ?? 'assistant', language: prefs().language ?? defaultLanguage(), backend: '', W: 0n, K: 0, priceIn1k: 0n, priceOut1k: 0n,
   status: 'none', deposit: 0n, U: 0n, S: 0n, promptTokens: 0, completionTokens: 0,
   paying: true, busy: false, messages: [], log: [], txCount: 0,
   wallet: rememberedWallet(), walletBusy: false, funding: rememberedWallet() ? 'wallet' : 'demo',
 }
+
 
 export function explorerUrl(kind: 'tx' | 'contract' | 'account', id: string): string | undefined {
   return id ? `https://stellar.expert/explorer/testnet/${kind}/${id}` : undefined
@@ -121,11 +141,11 @@ class MeterStore {
       const res = await fetch(`${GATEWAY_URL}/.well-known/meter`)
       if (!res.ok) throw new Error(String(res.status))
       const d = (await res.json()) as Discovery
-      const m = d.models[0]!
-      this.set({
-        gateway: 'online', discovery: d, mode: d.channelMode, model: m.id, backend: d.backend ?? '',
-        W: BigInt(d.window), K: d.meterInterval, priceIn1k: BigInt(m.priceIn1k), priceOut1k: BigInt(m.priceOut1k),
-      })
+      const ids = d.models.map((m) => m.id)
+      const saved = prefs().model
+      const model = saved && ids.includes(saved) ? saved : preferredModel(agentById(this.state.agent), ids, ids[0]!)
+      this.set({ gateway: 'online', discovery: d, mode: d.channelMode, models: d.models, backend: d.backend ?? '', W: BigInt(d.window), K: d.meterInterval })
+      this.selectModel(model)
       void this.refreshBalance()
     } catch {
       this.set({ gateway: 'offline' })
@@ -136,8 +156,8 @@ class MeterStore {
     this.abort?.abort()
     this.client = null
     this.ai = null
-    const { gateway, discovery, mode, model, backend, W, K, priceIn1k, priceOut1k, paying, wallet, funding } = this.state
-    this.state = { ...initial, gateway, discovery, mode, model, backend, W, K, priceIn1k, priceOut1k, paying, wallet, funding }
+    const { gateway, discovery, mode, models, model, agent, language, backend, W, K, priceIn1k, priceOut1k, paying, wallet, funding } = this.state
+    this.state = { ...initial, gateway, discovery, mode, models, model, agent, language, backend, W, K, priceIn1k, priceOut1k, paying, wallet, funding }
     this.listeners.forEach((l) => l())
   }
 
@@ -166,6 +186,43 @@ class MeterStore {
   }
 
   setFunding = (funding: Funding) => this.set({ funding })
+
+  private selectModel(id: string) {
+    const m = this.state.models.find((x) => x.id === id)
+    if (!m) return
+    this.set({ model: m.id, priceIn1k: BigInt(m.priceIn1k), priceOut1k: BigInt(m.priceOut1k) })
+  }
+
+  setModel = (id: string) => {
+    if (this.state.busy) return
+    this.selectModel(id)
+    savePrefs({ model: id })
+  }
+
+  /** Switching provider moves to the agent's preferred model among that provider's models. */
+  setProvider = (provider: string) => {
+    if (this.state.busy) return
+    const ids = this.state.models.filter((m) => providerOf(m) === provider).map((m) => m.id)
+    if (!ids.length) return
+    this.setModel(preferredModel(agentById(this.state.agent), ids, ids[0]!))
+  }
+
+  /** Switching agent also moves to its preferred model on the same provider, which the user can still change. */
+  setAgent = (id: string) => {
+    if (this.state.busy) return
+    const agent = agentById(id)
+    const current = this.state.models.find((m) => m.id === this.state.model)
+    const ids = this.state.models.filter((m) => !current || providerOf(m) === providerOf(current)).map((m) => m.id)
+    const model = preferredModel(agent, ids, this.state.model)
+    this.set({ agent: agent.id })
+    this.selectModel(model)
+    savePrefs({ agent: agent.id, model })
+  }
+
+  setLanguage = (language: string) => {
+    this.set({ language })
+    savePrefs({ language })
+  }
 
   refreshBalance = async () => {
     const w = this.state.wallet
@@ -223,7 +280,8 @@ class MeterStore {
       const client = new MeterClient({
         gatewayUrl: GATEWAY_URL,
         opener,
-        guard: { budget: deposit, maxPriceOut1k: BigInt(d.models[0]!.priceOut1k), payees: PAYEES },
+        // allow every model the gateway listed at open time; any later price rise is refused
+        guard: { budget: deposit, maxPriceOut1k: maxOf(d.models.map((m) => BigInt(m.priceOut1k))), maxPriceIn1k: maxOf(d.models.map((m) => BigInt(m.priceIn1k))), payees: PAYEES },
         onMeter: (ev) => {
           this.log('meter', `meter${ev.final ? ' · final' : ''} · ${ev.tokens.completion} tokens · U = ${ev.u}`)
           this.sync()
@@ -265,7 +323,8 @@ class MeterStore {
       .map((m) => ({ role: m.role, content: m.text }))
     const userMsg: Message = { id: randomHex(8), role: 'user', text: prompt, status: 'done', promptTokens: 0, completionTokens: 0, cost: 0n }
     const id = randomHex(8)
-    const msg: Message = { id, role: 'assistant', text: '', status: 'streaming', promptTokens: 0, completionTokens: 0, cost: 0n }
+    const msg: Message = { id, role: 'assistant', text: '', status: 'streaming', promptTokens: 0, completionTokens: 0, cost: 0n, model: s.model, agent: s.agent }
+    const system = { role: 'system' as const, content: systemPrompt(agentById(s.agent), s.language) }
     this.set((x) => ({ busy: true, messages: [...x.messages, userMsg, msg] }))
 
     const baseU = l.U
@@ -288,7 +347,7 @@ class MeterStore {
 
     try {
       const stream = await ai.chat.completions.create(
-        { model: s.model, stream: true, messages: [...history, { role: 'user', content: prompt }] },
+        { model: s.model, stream: true, messages: [system, ...history, { role: 'user', content: prompt + languageReminder(s.language) }] },
         { signal: ac.signal },
       )
       let finish: string | null = null
@@ -350,7 +409,14 @@ class MeterStore {
   }
 }
 
+const maxOf = (xs: bigint[]) => xs.reduce((a, b) => (b > a ? b : a), 0n)
+
 export const meter = new MeterStore()
 export function useMeter() {
   return useSyncExternalStore(meter.subscribe, meter.get, meter.get)
+}
+
+/** The provider that serves a model: ollama, openrouter, claude, mock, or the gateway's single upstream. */
+export function providerOf(m: Pick<ModelPrice, 'backend'>): string {
+  return m.backend ?? 'default'
 }

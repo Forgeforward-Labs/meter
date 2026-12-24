@@ -1,20 +1,15 @@
 import { useEffect, useRef, useState } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
-import { ArrowLeft, ArrowUp, ExternalLink, Loader2, LogOut, RotateCcw, Wallet } from 'lucide-react'
+import { ArrowLeft, ArrowUp, ChevronDown, ExternalLink, Loader2, LogOut, RotateCcw, Wallet } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Switch } from '@/components/ui/switch'
 import { Logo } from '@/sections/Nav'
 import { Markdown } from '@/components/Markdown'
-import { GATEWAY_URL, explorerUrl, meter, useMeter, type Message, type LogKind } from '@/lib/meterStore'
+import { GATEWAY_URL, explorerUrl, meter, providerOf, useMeter, type Message, type LogKind } from '@/lib/meterStore'
 import { cn, fmtUnits, short } from '@/lib/utils'
-
-const SUGGESTIONS = [
-  'How does the payment channel work?',
-  'What does this cost per token?',
-  'Why build this on Stellar?',
-]
+import { AGENTS, LANGUAGES } from '@/lib/agents'
 
 const ease = [0.16, 1, 0.3, 1] as const
 
@@ -306,12 +301,87 @@ function Bubble({ m }: { m: Message }) {
         )}
       </div>
       <div className="mt-2 flex flex-wrap items-center gap-2 font-mono text-[11px] text-muted-foreground">
+        {m.model && <><span title={m.model}>{AGENTS.find((a) => a.id === m.agent)?.name ?? 'Assistant'} · {modelLabel(m.model)}</span><span>·</span></>}
         <span>{m.completionTokens} tokens</span>
         <span>·</span>
         <span className="text-primary">{fmtUnits(m.cost, 7)} XLM</span>
         {m.note && <Badge variant={m.status === 'paused' ? 'primary' : 'danger'}>{m.note}</Badge>}
       </div>
     </motion.div>
+  )
+}
+
+/** `ollama/qwen2.5:0.5b` → `qwen2.5:0.5b`; ids without a provider prefix stay as they are. */
+function modelLabel(id: string): string {
+  return id.replace(/^(ollama|openrouter|claude|demo)\//, '')
+}
+
+const PROVIDER_LABELS: Record<string, string> = { ollama: 'Ollama', openrouter: 'OpenRouter', claude: 'Claude', mock: 'Demo', openai: 'Upstream', default: 'Upstream' }
+
+function backendLabel(b: string | undefined): string {
+  if (!b) return 'OpenAI-compatible stream'
+  if (b === 'mock') return 'demo model (canned answers)'
+  if (b === 'ollama') return 'Ollama · local'
+  if (b === 'openrouter') return 'OpenRouter'
+  if (b === 'claude') return 'Claude · Anthropic API'
+  return b.replace(/^openai:/, '')
+}
+
+/** Providers to offer: the gateway's list (including ones that are off, with how to enable them), plus any it serves that the list misses. */
+function providerOptions(s: ReturnType<typeof useMeter>): { id: string; label: string; enabled: boolean; hint?: string }[] {
+  const served = [...new Set(s.models.map(providerOf))]
+  const listed = s.discovery?.providers ?? []
+  const extra = served.filter((id) => !listed.some((p) => p.id === id)).map((id) => ({ id, label: PROVIDER_LABELS[id] ?? id, enabled: true }))
+  return [...listed.map((p) => ({ ...p, enabled: p.enabled && served.includes(p.id) })), ...extra]
+}
+
+function Picker({ label, value, onChange, disabled, children }: { label: string; value: string; onChange: (v: string) => void; disabled?: boolean; children: React.ReactNode }) {
+  return (
+    <label className="flex min-w-0 flex-1 flex-col gap-1">
+      <span className="font-mono text-[10px] uppercase tracking-[0.12em] text-muted-foreground">{label}</span>
+      <span className="relative">
+        <select
+          value={value}
+          onChange={(e) => onChange(e.target.value)}
+          disabled={disabled}
+          className="w-full appearance-none truncate rounded-md border border-input bg-background py-1.5 pl-2.5 pr-7 text-sm outline-none transition-[border-color,box-shadow] focus-visible:border-primary focus-visible:ring-2 focus-visible:ring-ring/30 disabled:opacity-50"
+        >
+          {children}
+        </select>
+        <ChevronDown className="pointer-events-none absolute right-2 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" />
+      </span>
+    </label>
+  )
+}
+
+function ChatSettings() {
+  const s = useMeter()
+  if (s.gateway !== 'online') return null
+  const agent = AGENTS.find((a) => a.id === s.agent) ?? AGENTS[0]!
+  const current = s.models.find((m) => m.id === s.model)
+  const provider = current ? providerOf(current) : ''
+  const providers = providerOptions(s)
+  const providerModels = s.models.filter((m) => providerOf(m) === provider)
+  return (
+    <div className="border-b border-border px-5 py-3">
+      <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+        <Picker label="Agent" value={agent.id} onChange={meter.setAgent} disabled={s.busy}>
+          {AGENTS.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
+        </Picker>
+        <Picker label="Provider" value={provider} onChange={meter.setProvider} disabled={s.busy}>
+          {providers.map((p) => (
+            <option key={p.id} value={p.id} disabled={!p.enabled}>{p.label}{p.enabled ? '' : ` · off (${p.hint ?? 'not configured'})`}</option>
+          ))}
+        </Picker>
+        <Picker label="Model" value={s.model} onChange={meter.setModel} disabled={s.busy}>
+          {providerModels.map((m) => <option key={m.id} value={m.id}>{modelLabel(m.id)}</option>)}
+        </Picker>
+        <Picker label="Reply in" value={s.language} onChange={meter.setLanguage} disabled={s.busy}>
+          {LANGUAGES.map((l) => <option key={l.id} value={l.id}>{l.label}</option>)}
+        </Picker>
+      </div>
+      <p className="mt-2 font-mono text-[10px] text-muted-foreground">{agent.blurb} · {fmtUnits(s.priceOut1k, 4)} XLM / 1k completion</p>
+    </div>
   )
 }
 
@@ -332,11 +402,10 @@ function Chat() {
   return (
     <Card className="flex min-h-[60vh] flex-col lg:min-h-0">
       <CardHeader className="border-b border-border pb-4">
-        <CardTitle>Chat · {s.model || 'meter'}</CardTitle>
-        <span className="font-mono text-[11px] text-muted-foreground">
-          {s.backend === 'mock' ? 'mock model (canned answers)' : s.backend ? s.backend.replace(/^openai:/, '') : 'OpenAI-compatible stream'}
-        </span>
+        <CardTitle>Chat</CardTitle>
+        <span className="font-mono text-[11px] text-muted-foreground">{backendLabel(s.models.find((m) => m.id === s.model)?.backend ?? s.backend)}</span>
       </CardHeader>
+      <ChatSettings />
       <div className="min-h-0 flex-1 overflow-y-auto px-5 py-6">
         {s.messages.length === 0 ? (
           <div className="flex h-full flex-col items-center justify-center text-center">
@@ -354,7 +423,7 @@ function Chat() {
             </motion.div>
             {s.status === 'open' && (
               <div className="mt-8 flex flex-wrap justify-center gap-2">
-                {SUGGESTIONS.map((q, i) => (
+                {(AGENTS.find((a) => a.id === s.agent) ?? AGENTS[0]!).suggestions.map((q, i) => (
                   <motion.button
                     key={q}
                     initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.1 + i * 0.06, duration: 0.4, ease }}

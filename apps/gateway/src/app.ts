@@ -10,8 +10,9 @@ import {
   windowFor,
   type Discovery,
 } from '@meter/protocol'
-import type { Config, ModelConfig } from './config'
+import { providerStatus, type Config, type ModelConfig } from './config'
 import type { Backend } from './backends/types'
+import { backendFor, type Backends } from './backends'
 import type { ChannelAdapter } from './channel/types'
 import { LocalChannelAdapter } from './channel/local'
 import type { Logger } from './logger'
@@ -24,7 +25,10 @@ export interface AppDeps {
   models: ModelConfig[]
   store: Store
   channels: ChannelAdapter
+  /** backend for models that name none */
   backend: Backend
+  /** per-model backends (Ollama, OpenRouter, …); defaults to `{ default: backend }` */
+  backends?: Omit<Backends, 'default'>
   log: Logger
   payee: string
 }
@@ -96,19 +100,26 @@ export function createApp(d: AppDeps) {
   // No allowHeaders list: Hono reflects the requested headers, so SDKs that add their own (OpenAI's x-stainless-*) work from browsers.
   app.use('*', cors({ origin: cfg.CORS_ORIGIN, exposeHeaders: ['x-meter-consumed', 'x-meter-signed'] }))
 
+  const backends: Backends = { ...d.backends, default: d.backend }
+  const modelBackend = (m: ModelConfig | undefined) => backendFor(backends, m)
+  const backendNames = [...new Set(d.models.map((m) => modelBackend(m).name))]
   const discovery: Discovery = {
     version: 1,
     payee: d.payee,
     network: cfg.NETWORK,
     token: cfg.TOKEN_CONTRACT,
     decimals: 7,
-    models: d.models.map((m) => ({ id: m.id, priceIn1k: m.priceIn1k.toString(), priceOut1k: m.priceOut1k.toString() })),
+    models: d.models.map((m) => ({ id: m.id, priceIn1k: m.priceIn1k.toString(), priceOut1k: m.priceOut1k.toString(), backend: modelBackend(m).name })),
+    providers: providerStatus(backendNames),
     window: settings.window.toString(),
     windowTokens: cfg.WINDOW_TOKENS,
     meterInterval: cfg.METER_INTERVAL,
     minDeposit: cfg.MIN_DEPOSIT.toString(),
     channelMode: d.channels.mode,
-    backend: d.backend.name === 'mock' ? 'mock' : `${d.backend.name}:${d.models[0]?.upstream ?? 'default'}`,
+    backend:
+      d.models.length === 1 && backendNames[0] !== 'mock'
+        ? `${backendNames[0]}:${d.models[0]?.upstream ?? 'default'}`
+        : backendNames.join(', '),
     channelWasmHash: d.channels.wasmHash,
   }
 
@@ -177,7 +188,7 @@ export function createApp(d: AppDeps) {
       const p = prepare(rt, input, settings)
       mgr.touch(rt)
       const created = Math.floor(Date.now() / 1000)
-      const deps = { mgr, store: d.store, backend: d.backend, log }
+      const deps = { mgr, store: d.store, backend: modelBackend(model), log }
 
       if (!req.stream) {
         // Non-streaming: the client cannot sign mid-response, so generation stops at the window.

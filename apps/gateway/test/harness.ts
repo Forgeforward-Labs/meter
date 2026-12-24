@@ -4,7 +4,8 @@ import { MeterClient, devChannelOpener, type MeterClientOptions } from '@meter/s
 import { createApp } from '../src/app'
 import { MockBackend } from '../src/backends/mock'
 import { LocalChannelAdapter } from '../src/channel/local'
-import { ConfigSchema, DEFAULT_MODELS } from '../src/config'
+import { ConfigSchema, DEFAULT_MODELS, type ModelConfig } from '../src/config'
+import type { Backends } from '../src/backends'
 import { createLogger } from '../src/logger'
 import { Store } from '../src/store'
 import type { Backend } from '../src/backends/types'
@@ -13,13 +14,13 @@ await loadTokenizer()
 
 export const GW = 'http://meter.test'
 
-export function makeGateway(over: Record<string, string> = {}, opts: { backend?: Backend; store?: Store; channels?: LocalChannelAdapter; payee?: string } = {}) {
+export function makeGateway(over: Record<string, string> = {}, opts: { backend?: Backend; backends?: Omit<Backends, 'default'>; models?: ModelConfig[]; store?: Store; channels?: LocalChannelAdapter; payee?: string } = {}) {
   const cfg = ConfigSchema.parse({ WINDOW_TOKENS: '40', METER_INTERVAL: '8', PAUSE_TIMEOUT_MS: '300', MIN_DEPOSIT: '1000000', LOG_LEVEL: 'silent', ...over })
   const store = opts.store ?? new Store(':memory:')
   const channels = opts.channels ?? new LocalChannelAdapter(cfg.NETWORK)
   const payee = opts.payee ?? Keypair.random().publicKey()
   const backend = opts.backend ?? new MockBackend(0)
-  const g = createApp({ cfg, models: DEFAULT_MODELS, store, channels, backend, log: createLogger('silent'), payee })
+  const g = createApp({ cfg, models: opts.models ?? DEFAULT_MODELS, store, channels, backend, ...(opts.backends ? { backends: opts.backends } : {}), log: createLogger('silent'), payee })
   // route all client traffic into the Hono app in-process
   const fetchImpl = (async (input: RequestInfo | URL, init?: RequestInit) => g.app.fetch(new Request(input, init))) as typeof fetch
   return { ...g, cfg, store, channels, payee, fetch: fetchImpl }

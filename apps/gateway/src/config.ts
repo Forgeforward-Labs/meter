@@ -29,8 +29,18 @@ export const ConfigSchema = z.object({
   UPSTREAM_API_KEY: Opt,
   /** model name sent upstream for every Meter model (e.g. llama3.2:3b for Ollama); overrides the per-model `upstream` */
   UPSTREAM_MODEL: Opt,
-  /** JSON array of {id, priceIn1k, priceOut1k, upstream?}; overrides the default price list */
+  /** JSON array of {id, priceIn1k, priceOut1k, upstream?, backend?}; overrides every other model setting */
   MODELS: Opt,
+  /** Ollama (local, free): comma-separated model names, e.g. qwen2.5:0.5b,llama3.2:3b */
+  OLLAMA_MODELS: Opt,
+  OLLAMA_BASE_URL: z.string().default('http://localhost:11434/v1'),
+  /** OpenRouter: an API key enables it; OPENROUTER_MODELS picks the models (default: two free ones) */
+  OPENROUTER_API_KEY: Opt,
+  OPENROUTER_MODELS: Opt,
+  OPENROUTER_BASE_URL: z.string().default('https://openrouter.ai/api/v1'),
+  /** Claude: an API key (or CLAUDE_MODELS with an `ant auth login` profile) enables it */
+  ANTHROPIC_API_KEY: Opt,
+  CLAUDE_MODELS: Opt,
   MOCK_TOKEN_MS: z.coerce.number().int().nonnegative().default(20),
   SESSION_OPEN_PER_MIN: Int(20),
   LOG_LEVEL: z.string().default('info'),
@@ -40,26 +50,102 @@ export const ConfigSchema = z.object({
 
 export type Config = z.infer<typeof ConfigSchema>
 
+/** backend ids a model can route to; `default` is the single MODEL_BACKEND (mock or openai) */
+export type BackendId = 'default' | 'mock' | 'ollama' | 'openrouter' | 'claude'
+
 export interface ModelConfig {
   id: string
   priceIn1k: bigint
   priceOut1k: bigint
-  /** model name sent upstream for the openai backend */
+  /** model name sent upstream for OpenAI-compatible backends */
   upstream?: string
+  /** which backend serves it; omitted = `default` */
+  backend?: BackendId
 }
+
+/** OpenRouter's free models change often; override with OPENROUTER_MODELS. */
+export const DEFAULT_OPENROUTER_MODELS = ['liquid/lfm-3-1.7b:free', 'nvidia/nemotron-3.5-lightning:free', 'openrouter/free']
+export const DEFAULT_CLAUDE_MODELS = ['claude-opus-5-6']
+/** 0.0005 XLM / 1k prompt, 0.002 XLM / 1k completion */
+const DEFAULT_PRICE = { priceIn1k: 5_000n, priceOut1k: 20_000n }
+/** Claude costs more upstream: 0.005 XLM / 1k prompt, 0.02 XLM / 1k completion */
+const CLAUDE_PRICE = { priceIn1k: 50_000n, priceOut1k: 200_000n }
+/** canned answers, always offered next to real models so the demo works offline */
+export const DEMO_MODEL: ModelConfig = { id: 'demo/meter-mock', ...DEFAULT_PRICE, backend: 'mock' }
 
 export const DEFAULT_MODELS: ModelConfig[] = [
   // 0.0005 XLM / 1k prompt, 0.002 XLM / 1k completion
-  { id: 'meter-chat-1', priceIn1k: 5_000n, priceOut1k: 20_000n, upstream: 'meta-llama/llama-3.1-8b-instruct' },
+  { id: 'meter-chat-1', ...DEFAULT_PRICE, upstream: 'meta-llama/llama-3.1-8b-instruct' },
 ]
 
 const ModelsJson = z.array(
-  z.object({ id: z.string(), priceIn1k: z.string().regex(/^\d+$/), priceOut1k: z.string().regex(/^\d+$/), upstream: z.string().optional() }),
+  z.object({
+    id: z.string(),
+    priceIn1k: z.string().regex(/^\d+$/),
+    priceOut1k: z.string().regex(/^\d+$/),
+    upstream: z.string().optional(),
+    backend: z.enum(['default', 'mock', 'ollama', 'openrouter', 'claude']).optional(),
+  }),
 )
 
+const list = (s: string | undefined) => (s ?? '').split(',').map((x) => x.trim()).filter(Boolean)
+
+/**
+ * The model catalog, in order of precedence:
+ * 1. MODELS (explicit JSON, any backend per model);
+ * 2. OLLAMA_MODELS, OPENROUTER_API_KEY and/or Claude: one Meter model per upstream
+ *    model, named `<provider>/<name>`, plus the demo model;
+ * 3. otherwise the single default model on MODEL_BACKEND (mock unless set).
+ */
 export function loadModels(cfg: Config): ModelConfig[] {
-  const models = cfg.MODELS ? parseModels(cfg.MODELS) : DEFAULT_MODELS
-  return cfg.UPSTREAM_MODEL ? models.map((m) => ({ ...m, upstream: cfg.UPSTREAM_MODEL })) : models
+  if (cfg.MODELS) return parseModels(cfg.MODELS)
+  const catalog: ModelConfig[] = [
+    ...list(cfg.OLLAMA_MODELS).map((name) => ({ id: `ollama/${name}`, ...DEFAULT_PRICE, upstream: name, backend: 'ollama' as const })),
+    ...(cfg.OPENROUTER_API_KEY ? (list(cfg.OPENROUTER_MODELS).length ? list(cfg.OPENROUTER_MODELS) : DEFAULT_OPENROUTER_MODELS) : []).map((name) => ({
+      id: `openrouter/${name}`, ...DEFAULT_PRICE, upstream: name, backend: 'openrouter' as const,
+    })),
+    ...(claudeEnabled(cfg) ? (list(cfg.CLAUDE_MODELS).length ? list(cfg.CLAUDE_MODELS) : DEFAULT_CLAUDE_MODELS) : []).map((name) => ({
+      id: `claude/${name}`, ...CLAUDE_PRICE, upstream: name, backend: 'claude' as const,
+    })),
+  ]
+  if (catalog.length) return [...catalog, DEMO_MODEL]
+  return cfg.UPSTREAM_MODEL ? DEFAULT_MODELS.map((m) => ({ ...m, upstream: cfg.UPSTREAM_MODEL })) : DEFAULT_MODELS
+}
+
+export const claudeEnabled = (cfg: Config) => Boolean(cfg.ANTHROPIC_API_KEY || cfg.CLAUDE_MODELS)
+
+export interface ProviderStatus {
+  id: 'ollama' | 'openrouter' | 'claude' | 'mock'
+  label: string
+  enabled: boolean
+  /** how to turn it on, when it is off */
+  hint?: string
+}
+
+/** Every provider Meter knows, with whether this gateway serves any of its models. */
+export function providerStatus(servedBackends: string[]): ProviderStatus[] {
+  const served = new Set(servedBackends)
+  const p = (id: ProviderStatus['id'], label: string, hint: string): ProviderStatus =>
+    served.has(id) ? { id, label, enabled: true } : { id, label, enabled: false, hint }
+  return [
+    p('ollama', 'Ollama', 'start Ollama and pull a model, or set OLLAMA_MODELS'),
+    p('openrouter', 'OpenRouter', 'set OPENROUTER_API_KEY'),
+    p('claude', 'Claude', 'set ANTHROPIC_API_KEY'),
+    p('mock', 'Demo', 'always on when another provider is'),
+  ]
+}
+
+/** Names of the models installed in a local Ollama, or [] if it is not running. Embedding models are skipped. */
+export async function detectOllamaModels(baseUrl: string, timeoutMs = 1500): Promise<string[]> {
+  try {
+    const root = baseUrl.replace(/\/v1\/?$/, '').replace(/\/$/, '')
+    const res = await fetch(`${root}/api/tags`, { signal: AbortSignal.timeout(timeoutMs) })
+    if (!res.ok) return []
+    const body = (await res.json()) as { models?: { name?: string }[] }
+    return (body.models ?? []).map((m) => m.name ?? '').filter((n) => n && !/embed/i.test(n))
+  } catch {
+    return []
+  }
 }
 
 function parseModels(json: string): ModelConfig[] {
@@ -68,6 +154,7 @@ function parseModels(json: string): ModelConfig[] {
     priceIn1k: BigInt(m.priceIn1k),
     priceOut1k: BigInt(m.priceOut1k),
     ...(m.upstream ? { upstream: m.upstream } : {}),
+    ...(m.backend ? { backend: m.backend } : {}),
   }))
 }
 
@@ -78,6 +165,9 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
   }
   if (cfg.MODEL_BACKEND === 'openai' && !cfg.UPSTREAM_API_KEY && !/localhost|127\.0\.0\.1/.test(cfg.UPSTREAM_BASE_URL)) {
     throw new Error('MODEL_BACKEND=openai needs UPSTREAM_API_KEY (or a local UPSTREAM_BASE_URL such as Ollama)')
+  }
+  if (cfg.OPENROUTER_MODELS && !cfg.OPENROUTER_API_KEY) {
+    throw new Error('OPENROUTER_MODELS needs OPENROUTER_API_KEY (free key at https://openrouter.ai/keys)')
   }
   return cfg
 }

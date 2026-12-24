@@ -10,6 +10,8 @@ export const ModelPrice = z.object({
   id: z.string(),
   priceIn1k: Amount,
   priceOut1k: Amount,
+  /** which backend serves it: mock, ollama, openrouter or openai (display only) */
+  backend: z.string().optional(),
 })
 export type ModelPrice = z.infer<typeof ModelPrice>
 
@@ -21,6 +23,8 @@ export const Discovery = z.object({
   token: z.string(),
   decimals: z.number().int(),
   models: z.array(ModelPrice).min(1),
+  /** every provider the gateway knows, on or off, so clients can say how to enable one */
+  providers: z.array(z.object({ id: z.string(), label: z.string(), enabled: z.boolean(), hint: z.string().optional() })).optional(),
   /** credit window in base units, computed from windowTokens at the highest output price */
   window: Amount,
   windowTokens: z.number().int().positive(),

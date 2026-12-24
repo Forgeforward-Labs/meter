@@ -263,6 +263,53 @@ describe('backends', () => {
   })
 })
 
+describe('multiple models', () => {
+  const echo = (name: string, text: string): Backend => ({
+    name,
+    async *generate(p) {
+      yield `${text}:${p.upstreamModel}`
+      return 'stop'
+    },
+  })
+  const models = [
+    { id: 'ollama/qwen', priceIn1k: 5_000n, priceOut1k: 20_000n, upstream: 'qwen', backend: 'ollama' as const },
+    { id: 'openrouter/big', priceIn1k: 50_000n, priceOut1k: 200_000n, upstream: 'big:free', backend: 'openrouter' as const },
+  ]
+
+  it('routes each model to its backend, lists the backend, and charges each request at its own price', async () => {
+    const gw = makeGateway({}, { models, backends: { ollama: echo('ollama', 'local'), openrouter: echo('openrouter', 'remote') } })
+    const d = await (await gw.fetch(`${GW}/.well-known/meter`)).json()
+    expect(d.models.map((m: { id: string; backend: string }) => `${m.id}@${m.backend}`)).toEqual(['ollama/qwen@ollama', 'openrouter/big@openrouter'])
+    expect(d.backend).toBe('ollama, openrouter')
+    // the window is sized by the most expensive model
+    expect(BigInt(d.window)).toBe(costOf(gw.cfg.WINDOW_TOKENS, 200_000n))
+
+    const client = makeClient(gw, { guard: { budget: 100_000_000n, maxPriceOut1k: 200_000n, payees: [gw.payee] } })
+    await client.openSession({ deposit: D })
+    const ai = openai(client)
+    const msgs = [{ role: 'user' as const, content: 'hi' }]
+    const a = await ai.chat.completions.create({ model: 'ollama/qwen', messages: msgs })
+    expect(a.choices[0]?.message.content).toBe('local:qwen')
+    const afterA = client.ledger!.U
+    const b = await ai.chat.completions.create({ model: 'openrouter/big', messages: msgs })
+    expect(b.choices[0]?.message.content).toBe('remote:big:free')
+    const prompt = countPromptTokens(msgs)
+    expect(afterA).toBe(costOf(prompt, 5_000n) + costOf(a.usage!.completion_tokens, 20_000n))
+    expect(client.ledger!.U - afterA).toBe(costOf(prompt, 50_000n) + costOf(b.usage!.completion_tokens, 200_000n))
+    const r = await client.closeSession()
+    expect(r.paid).toBe(client.ledger!.U)
+  })
+
+  it('the client guard refuses a model priced above its limit before anything is sent', async () => {
+    const gw = makeGateway({}, { models, backends: { ollama: echo('ollama', 'local'), openrouter: echo('openrouter', 'remote') } })
+    const client = makeClient(gw, { guard: { budget: 100_000_000n, maxPriceOut1k: 20_000n, payees: [gw.payee] } })
+    await client.openSession({ deposit: D })
+    const err = await openai(client).chat.completions.create({ model: 'openrouter/big', messages: [{ role: 'user', content: 'hi' }] }).catch((e: { cause?: unknown }) => e.cause ?? e)
+    expect(err).toBeInstanceOf(PriceTooHighError)
+    expect(client.ledger!.U).toBe(0n)
+  })
+})
+
 describe('cors', () => {
   it('allows the headers the OpenAI SDK sends from a browser', async () => {
     const gw = makeGateway()

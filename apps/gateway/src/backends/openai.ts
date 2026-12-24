@@ -2,14 +2,18 @@ import type { Backend, GenerateParams } from './types'
 
 /** Any OpenAI-compatible upstream (OpenRouter, Ollama, vLLM...). Billing never trusts upstream usage. */
 export class OpenAICompatibleBackend implements Backend {
-  readonly name = 'openai'
-  constructor(private readonly baseUrl: string, private readonly apiKey: string | undefined) {}
+  constructor(
+    private readonly baseUrl: string,
+    private readonly apiKey: string | undefined,
+    readonly name = 'openai',
+    private readonly extraHeaders: Record<string, string> = {},
+  ) {}
 
   async *generate(p: GenerateParams): AsyncGenerator<string, 'stop' | 'length', void> {
     const res = await fetch(`${this.baseUrl.replace(/\/$/, '')}/chat/completions`, {
       method: 'POST',
       signal: p.signal,
-      headers: { 'content-type': 'application/json', ...(this.apiKey ? { authorization: `Bearer ${this.apiKey}` } : {}) },
+      headers: { 'content-type': 'application/json', ...this.extraHeaders, ...(this.apiKey ? { authorization: `Bearer ${this.apiKey}` } : {}) },
       body: JSON.stringify({
         model: p.upstreamModel ?? p.model,
         messages: p.messages,
