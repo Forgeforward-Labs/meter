@@ -2,4 +2,4 @@ export { MeterClient, type MeterClientOptions, type SessionLedger, type Settled 
 export { Guard, type GuardConfig } from './guard'
 export { devChannelOpener, type ChannelOpener, type OpenChannelParams, type OpenedChannel } from './openers'
 export * from './errors'
-export { stellarChannelOpener, uploadWasm, submitOp, withRetry, friendbot, DEFAULT_RPC, type StellarOpenerOptions } from './stellar'
+export { stellarChannelOpener, uploadWasm, submitOp, withRetry, friendbot, keypairSigner, DEFAULT_RPC, type StellarOpenerOptions, type TxSigner } from './stellar'

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
-import { ArrowLeft, ArrowUp, ExternalLink, Loader2, RotateCcw } from 'lucide-react'
+import { ArrowLeft, ArrowUp, ExternalLink, Loader2, LogOut, RotateCcw, Wallet } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
@@ -87,8 +87,12 @@ function ChannelPanel() {
   const [deposit, setDeposit] = useState('5')
   const statusTone = s.status === 'open' ? 'signed' : s.status === 'closed' ? 'default' : 'primary'
   const min = BigInt(s.discovery?.minDeposit ?? '0')
-  const valid = /^\d+(\.\d{1,7})?$/.test(deposit.trim()) && Number(deposit) <= 10000 && unitsOf(deposit) >= min && s.gateway === 'online'
   const stellar = s.mode === 'stellar'
+  const useWallet = stellar && s.funding === 'wallet' && !!s.wallet
+  const wellFormed = /^\d+(\.\d{1,7})?$/.test(deposit.trim()) && Number(deposit) <= 10000
+  // keep 1.5 XLM in the wallet for the account reserve and fees
+  const cantAfford = useWallet && wellFormed && typeof s.wallet?.balance === 'bigint' && unitsOf(deposit) + 15_000_000n > s.wallet.balance
+  const valid = wellFormed && unitsOf(deposit) >= min && s.gateway === 'online' && !cantAfford
 
   return (
     <Card>
@@ -109,6 +113,7 @@ function ChannelPanel() {
               onSubmit={(e) => { e.preventDefault(); if (valid) void meter.open(deposit.trim()) }}
               className="space-y-3"
             >
+              {stellar && <FundingPicker />}
               <label className="block text-sm">
                 Deposit
                 <div className="mt-1.5 flex items-center rounded-md border border-input bg-background transition-[border-color,box-shadow] focus-within:border-primary focus-within:ring-2 focus-within:ring-ring/30">
@@ -126,9 +131,18 @@ function ChannelPanel() {
               <Button type="submit" className="w-full" disabled={!valid || s.status === 'opening'}>
                 {s.status === 'opening' ? <><Loader2 className="animate-spin" /> {s.opening ?? 'Deploying channel…'}</> : 'Open channel'}
               </Button>
+              {cantAfford && (
+                <p className="font-mono text-[10px] text-danger">
+                  Not enough XLM: the wallet holds {fmtUnits(s.wallet!.balance as bigint, 2)} and keeps 1.5 for reserve and fees.
+                </p>
+              )}
               <p className="font-mono text-[10px] text-muted-foreground">
                 Transaction 1 of 2. Unused deposit is refunded on close.{' '}
-                {stellar ? 'A throwaway testnet wallet is created and funded by Friendbot.' : `Minimum ${fmtUnits(min, 1)} XLM.`}
+                {!stellar
+                  ? `Minimum ${fmtUnits(min, 1)} XLM.`
+                  : useWallet
+                    ? 'Your wallet signs this deploy once; tokens are paid with a key held in this tab, so streaming needs no popups. The refund goes back to your wallet.'
+                    : 'A throwaway testnet wallet is created and funded by Friendbot.'}
               </p>
             </motion.form>
           )}
@@ -165,6 +179,55 @@ function ChannelPanel() {
         </AnimatePresence>
       </CardContent>
     </Card>
+  )
+}
+
+function FundingPicker() {
+  const s = useMeter()
+  const w = s.wallet
+  const opening = s.status === 'opening'
+  if (!w) {
+    return (
+      <div className="space-y-2">
+        <Button type="button" variant="outline" className="w-full" onClick={() => void meter.connectWallet()} disabled={s.walletBusy || opening}>
+          {s.walletBusy ? <Loader2 className="animate-spin" /> : <Wallet />} Connect wallet
+        </Button>
+        <p className="font-mono text-[10px] text-muted-foreground">Freighter (Varial), xBull, Albedo, LOBSTR, Hana or Rabet. Or skip it and use a throwaway demo wallet.</p>
+      </div>
+    )
+  }
+  const balance = w.balance === undefined ? '…' : w.balance === null ? 'not on testnet yet' : `${fmtUnits(w.balance, 2)} XLM`
+  return (
+    <div className="space-y-2">
+      <div role="radiogroup" aria-label="Fund the channel from" className="grid grid-cols-2 gap-1 rounded-full border border-border bg-muted/40 p-1 font-mono text-[11px]">
+        {(['wallet', 'demo'] as const).map((f) => (
+          <button
+            key={f}
+            type="button"
+            role="radio"
+            aria-checked={s.funding === f}
+            disabled={opening}
+            onClick={() => meter.setFunding(f)}
+            className={cn('rounded-full px-3 py-1.5 transition-colors', s.funding === f ? 'bg-primary/15 text-primary ring-1 ring-primary/30' : 'text-muted-foreground hover:text-foreground')}
+          >
+            {f === 'wallet' ? 'Your wallet' : 'Demo wallet'}
+          </button>
+        ))}
+      </div>
+      {s.funding === 'wallet' && (
+        <div className="flex items-center justify-between gap-3 rounded-md border border-border bg-muted/40 px-3 py-2">
+          <div className="min-w-0">
+            <a href={explorerUrl('account', w.address)} target="_blank" rel="noreferrer" className="block truncate font-mono text-xs text-foreground hover:text-primary">
+              {short(w.address, 6, 6)}
+            </a>
+            <p className="font-mono text-[10px] text-muted-foreground">{w.walletId} · {balance}</p>
+          </div>
+          <Button type="button" variant="ghost" size="icon" onClick={() => void meter.disconnectWallet()} disabled={opening} aria-label="Disconnect wallet" title="Disconnect wallet">
+            <LogOut />
+          </Button>
+        </div>
+      )}
+    </div>
   )
 }
 

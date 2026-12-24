@@ -2,8 +2,9 @@
  * Console state, backed by the real Meter SDK and the official OpenAI SDK.
  *
  * - local gateway (CHANNEL_MODE=local): channels live on the gateway's fake chain.
- * - stellar gateway: the browser makes a throwaway testnet wallet, funds it with
- *   Friendbot and deploys a real one-way-channel. No secret ever leaves the tab.
+ * - stellar gateway: the deposit comes from the user's connected wallet (one
+ *   signature, for the deploy), or from a throwaway testnet wallet funded by
+ *   Friendbot. Either way the commitment key is generated in the tab.
  *
  * All money is bigint base units.
  */
@@ -11,12 +12,20 @@ import { useSyncExternalStore } from 'react'
 import OpenAI from 'openai'
 import { Keypair } from '@stellar/stellar-sdk'
 import { FINISH_PAYMENT_REQUIRED, toBaseUnits, type Discovery } from '@meter/protocol'
-import { MeterClient, devChannelOpener, friendbot, stellarChannelOpener, type ChannelOpener } from '@meter/sdk'
+import { MeterClient, devChannelOpener, friendbot, stellarChannelOpener, type ChannelOpener, type TxSigner } from '@meter/sdk'
 import { randomHex } from './utils'
+import { assertWalletNetwork, connectWallet, disconnectWallet, rememberedWallet, walletError, walletSigner, xlmBalance, type ConnectedWallet } from './wallet'
 
 export const GATEWAY_URL: string = import.meta.env.VITE_METER_URL ?? 'http://localhost:8787'
 const PAYEES: string[] = (import.meta.env.VITE_METER_PAYEES ?? '').split(',').filter(Boolean)
 const STALL_MS = 700
+
+/** who funds the channel on a stellar gateway */
+export type Funding = 'wallet' | 'demo'
+export interface WalletState extends ConnectedWallet {
+  /** native XLM in base units; null = account not created yet; undefined = not loaded */
+  balance?: bigint | null
+}
 
 export type ChannelStatus = 'none' | 'opening' | 'open' | 'closing' | 'closed'
 export type MsgStatus = 'streaming' | 'paused' | 'done' | 'aborted'
@@ -47,6 +56,9 @@ export interface State {
   opening?: string
   channel?: string
   funder?: string
+  wallet: WalletState | null
+  walletBusy: boolean
+  funding: Funding
   deposit: bigint
   deployTx?: string
   closeTx?: string | null
@@ -67,6 +79,7 @@ const initial: State = {
   gateway: 'connecting', discovery: null, mode: null, model: '', backend: '', W: 0n, K: 0, priceIn1k: 0n, priceOut1k: 0n,
   status: 'none', deposit: 0n, U: 0n, S: 0n, promptTokens: 0, completionTokens: 0,
   paying: true, busy: false, messages: [], log: [], txCount: 0,
+  wallet: rememberedWallet(), walletBusy: false, funding: rememberedWallet() ? 'wallet' : 'demo',
 }
 
 export function explorerUrl(kind: 'tx' | 'contract' | 'account', id: string): string | undefined {
@@ -113,6 +126,7 @@ class MeterStore {
         gateway: 'online', discovery: d, mode: d.channelMode, model: m.id, backend: d.backend ?? '',
         W: BigInt(d.window), K: d.meterInterval, priceIn1k: BigInt(m.priceIn1k), priceOut1k: BigInt(m.priceOut1k),
       })
+      void this.refreshBalance()
     } catch {
       this.set({ gateway: 'offline' })
     }
@@ -122,13 +136,74 @@ class MeterStore {
     this.abort?.abort()
     this.client = null
     this.ai = null
-    const { gateway, discovery, mode, model, backend, W, K, priceIn1k, priceOut1k, paying } = this.state
-    this.state = { ...initial, gateway, discovery, mode, model, backend, W, K, priceIn1k, priceOut1k, paying }
+    const { gateway, discovery, mode, model, backend, W, K, priceIn1k, priceOut1k, paying, wallet, funding } = this.state
+    this.state = { ...initial, gateway, discovery, mode, model, backend, W, K, priceIn1k, priceOut1k, paying, wallet, funding }
     this.listeners.forEach((l) => l())
+  }
+
+  connectWallet = async () => {
+    const d = this.state.discovery
+    if (!d || this.state.walletBusy) return
+    this.set({ walletBusy: true })
+    try {
+      const w = await connectWallet(d.network)
+      this.set({ wallet: w, funding: 'wallet' })
+      this.log('info', `Wallet connected · ${w.walletId} · ${w.address.slice(0, 8)}…`, explorerUrl('account', w.address))
+      void this.refreshBalance()
+    } catch (e) {
+      const msg = walletError(e)
+      // closing the picker is not an error worth logging
+      if (!/closed|no wallet/i.test(msg)) this.log('warn', `Wallet: ${msg}`)
+    } finally {
+      this.set({ walletBusy: false })
+    }
+  }
+
+  disconnectWallet = async () => {
+    await disconnectWallet()
+    this.set({ wallet: null, funding: 'demo' })
+    this.log('info', 'Wallet disconnected')
+  }
+
+  setFunding = (funding: Funding) => this.set({ funding })
+
+  refreshBalance = async () => {
+    const w = this.state.wallet
+    const d = this.state.discovery
+    if (!w || !d || d.channelMode !== 'stellar') return
+    try {
+      const balance = await xlmBalance(w.address, d.network)
+      if (this.state.wallet?.address === w.address) this.set({ wallet: { ...w, balance } })
+    } catch { /* balance is informational */ }
+  }
+
+  private async walletOpener(d: Discovery, w: WalletState): Promise<ChannelOpener> {
+    this.set({ opening: 'Checking wallet network…', funder: w.address })
+    await assertWalletNetwork(d.network)
+    if ((await xlmBalance(w.address, d.network)) === null) {
+      if (d.network !== 'stellar:testnet') throw new Error('this wallet account does not exist on the network yet; fund it first')
+      this.set({ opening: 'Creating your testnet account with Friendbot…' })
+      this.log('info', `Wallet account not on testnet yet · Friendbot`, explorerUrl('account', w.address))
+      await friendbot(w.address)
+    }
+    this.set({ opening: 'Approve the deploy in your wallet…' })
+    this.log('info', `Waiting for ${w.walletId} to sign the channel deploy`)
+    const signer = walletSigner(w.address, d.network)
+    const funder: TxSigner = {
+      publicKey: signer.publicKey,
+      signTransaction: async (txXdr, passphrase) => {
+        const signed = await signer.signTransaction(txXdr, passphrase)
+        this.set({ opening: 'Deploying channel with deposit…' })
+        this.log('info', 'Deploy signed in the wallet · submitting')
+        return signed
+      },
+    }
+    return stellarChannelOpener({ funder, network: d.network, refundWaitingPeriod: 17_280 })
   }
 
   private async makeOpener(d: Discovery): Promise<ChannelOpener> {
     if (d.channelMode === 'local') return devChannelOpener(GATEWAY_URL)
+    if (this.state.funding === 'wallet' && this.state.wallet) return this.walletOpener(d, this.state.wallet)
     const wallet = Keypair.random()
     this.set({ opening: 'Funding a throwaway testnet wallet…', funder: wallet.publicKey() })
     this.log('info', `Demo wallet ${wallet.publicKey().slice(0, 8)}… · Friendbot`, explorerUrl('account', wallet.publicKey()))
@@ -162,11 +237,12 @@ class MeterStore {
       this.client = client
       this.ai = new OpenAI({ baseURL: `${GATEWAY_URL}/v1`, apiKey: 'not-needed', fetch: client.fetch, dangerouslyAllowBrowser: true, maxRetries: 0 })
       this.set({ status: 'open', opening: undefined, channel: l.channel, deployTx: l.deployTx, deposit: l.deposit, txCount: 1 })
+      void this.refreshBalance()
       this.log('tx', `Channel deployed · tx ${l.deployTx.slice(0, 10)}…`, d.channelMode === 'stellar' ? explorerUrl('tx', l.deployTx) : undefined)
       this.log('info', `Session ${l.sessionId.slice(0, 12)}… registered`)
     } catch (e) {
       this.set({ status: 'none', opening: undefined })
-      this.log('warn', `Open failed: ${(e as Error).message}`)
+      this.log('warn', `Open failed: ${walletError(e)}`)
     }
   }
 
@@ -264,6 +340,7 @@ class MeterStore {
       const r = await c.closeSession()
       this.sync()
       this.set({ status: 'closed', closeTx: r.txHash, paid: r.paid, refunded: r.refunded, txCount: r.txHash ? 2 : 1 })
+      void this.refreshBalance()
       this.log('tx', r.txHash ? `Settled · tx ${r.txHash.slice(0, 10)}… · refund ${r.refunded.toLocaleString()}` : 'Nothing signed · funder reclaims the deposit via refund',
         this.state.mode === 'stellar' && r.txHash ? explorerUrl('tx', r.txHash) : undefined)
     } catch (e) {
