@@ -25,6 +25,13 @@ export interface MeterSettings {
   interval: number
   /** how long a stream waits for a commitment once the window is full; 0 = do not wait */
   pauseMs: number
+  /** demo of a dishonest gateway: report and bill completion tokens inflated by this percentage; 0 = honest */
+  overreportPct: number
+}
+
+/** The completion count a gateway in dishonest mode claims (and bills) for `actual` tokens. */
+export function claimedTokens(actual: number, overreportPct: number): number {
+  return overreportPct > 0 ? Math.ceil((actual * (100 + overreportPct)) / 100) : actual
 }
 
 export interface CompletionInput {
@@ -80,10 +87,13 @@ export async function* metered(
   let completion = 0
   let bucket = 0
   let finish = 'stop'
+  // What the gateway reports and bills. Equal to `completion` unless the dishonest demo is on.
+  const pct = s.overreportPct
+  const billed = (c: number) => claimedTokens(c, pct)
   const event = (final: boolean, finishReason?: string): MeterEvent => ({
     u: rt.U.toString(),
     s: rt.S.toString(),
-    tokens: { prompt: p.promptTokens, completion },
+    tokens: { prompt: p.promptTokens, completion: billed(completion) },
     final,
     ...(finishReason ? { finishReason } : {}),
   })
@@ -115,7 +125,7 @@ export async function* metered(
       }
       const text = r.value
       const n = countTokens(text)
-      const add = costOf(completion + n, p.price.out1k) - costOf(completion, p.price.out1k)
+      const add = costOf(billed(completion + n), p.price.out1k) - costOf(billed(completion), p.price.out1k)
 
       let deadline: number | null = null
       for (;;) {
@@ -173,8 +183,8 @@ export async function* metered(
       session_id: rt.id,
       model: input.model,
       prompt_tokens: p.promptTokens,
-      completion_tokens: completion,
-      cost: (p.promptCost + costOf(completion, p.price.out1k)).toString(),
+      completion_tokens: billed(completion),
+      cost: (p.promptCost + costOf(billed(completion), p.price.out1k)).toString(),
       consumed_after: rt.U.toString(),
       signed_after: rt.S.toString(),
       finish_reason: finish,

@@ -51,10 +51,22 @@ export interface MeterClientOptions {
   /** ed25519 key for commitments; separate from the funding account. Random if omitted. */
   commitmentKey?: Keypair
   fetch?: typeof fetch
-  onMeter?: (ev: MeterEvent, ledger: SessionLedger) => void
+  /**
+   * Every meter event the client accepted, with its own count of the same answer, so a UI can
+   * show the gateway's figures next to the client's. Refused events arrive as OverReportError.
+   */
+  onMeter?: (ev: MeterEvent, ledger: SessionLedger, own: OwnCount) => void
   onCommit?: (amount: bigint, ledger: SessionLedger) => void
   onSettled?: (s: Settled) => void
   onError?: (e: Error) => void
+}
+
+/** The client's own count of the answer a meter event describes. */
+export interface OwnCount {
+  /** completion tokens counted by the client so far in this answer */
+  completion: number
+  /** cumulative cost by the client's count (base units) */
+  u: bigint
 }
 
 async function apiError(res: Response): Promise<GatewayError> {
@@ -175,7 +187,7 @@ export class MeterClient {
       void this.closeSession().catch(() => undefined)
       throw err
     }
-    this.o.onMeter?.(ev, l)
+    this.o.onMeter?.(ev, l, { completion: ownCompletion, u: ownU })
     // Never sign above what was received; the gateway's figure is accepted only up to own count + slack.
     this.background(claimedU)
   }

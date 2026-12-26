@@ -63,6 +63,8 @@ export interface OperatorOverview {
   window: string
   windowTokens: number
   idleCloseMs: number
+  /** dishonest-gateway demo: completion tokens are over-reported by this percentage; 0 = honest */
+  overreportPct: number
   totals: {
     sessions: number
     openSessions: number

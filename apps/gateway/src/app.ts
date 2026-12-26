@@ -91,7 +91,10 @@ export function createApp(d: AppDeps) {
     window: windowFor(cfg.WINDOW_TOKENS, maxOut),
     interval: cfg.METER_INTERVAL,
     pauseMs: cfg.PAUSE_TIMEOUT_MS,
+    overreportPct: cfg.DISHONEST_OVERREPORT_PCT,
   }
+  if (settings.overreportPct > 0 && cfg.NETWORK === 'stellar:pubnet') throw new Error('DISHONEST_OVERREPORT_PCT is a testnet demo and is refused on pubnet')
+  if (settings.overreportPct > 0) log.warn({ pct: settings.overreportPct }, 'DISHONEST demo mode: over-reporting completion tokens')
   const mgr = new SessionManager({
     store: d.store,
     channels: d.channels,
@@ -265,6 +268,7 @@ export function createApp(d: AppDeps) {
             window: settings.window.toString(),
             windowTokens: cfg.WINDOW_TOKENS,
             idleCloseMs: cfg.IDLE_CLOSE_MS,
+            overreportPct: settings.overreportPct,
             providers: providerStatus(servedBackends),
           },
         }),
@@ -290,6 +294,19 @@ export function createApp(d: AppDeps) {
       const closed = await mgr.closeIdle(req.idleMs)
       log.info({ idleMs: req.idleMs, closed }, 'idle sessions closed by operator')
       return c.json({ closed })
+    } catch (e) {
+      return fail(c, e, log)
+    }
+  })
+
+  // Dishonest-gateway demo: new requests over-report completion tokens by `pct` (0 = honest).
+  app.post('/v1/admin/dishonest', async (c) => {
+    try {
+      const req = await body(c, z.object({ pct: z.number().int().min(0).max(100) }))
+      if (req.pct > 0 && cfg.NETWORK === 'stellar:pubnet') throw new MeterError('forbidden', 'the dishonest demo is refused on pubnet')
+      settings.overreportPct = req.pct
+      log.warn({ pct: req.pct }, req.pct > 0 ? 'DISHONEST demo mode on' : 'dishonest demo mode off')
+      return c.json({ overreportPct: settings.overreportPct })
     } catch (e) {
       return fail(c, e, log)
     }
@@ -362,6 +379,7 @@ export function createApp(d: AppDeps) {
         `data: ${JSON.stringify({ id: p.requestId, object: 'chat.completion.chunk', created, model: req.model, choices: [{ index: 0, delta, finish_reason: finish }] })}\n\n`
       const it = metered(deps, rt, input, p, settings, ac.signal)
       let first = true
+      let cancelled = false
       const stream = new ReadableStream<Uint8Array>({
         async pull(ctrl) {
           try {
@@ -386,11 +404,14 @@ export function createApp(d: AppDeps) {
               ctrl.enqueue(enc.encode(`event: ${METER_EVENT}\ndata: ${JSON.stringify(ev)}\n\n`))
             }
           } catch (e) {
+            // The client went away while a chunk was in flight: nothing to report.
+            if (cancelled) return
             log.error({ err: (e as Error).message }, 'stream failed')
             ctrl.error(e)
           }
         },
         async cancel() {
+          cancelled = true
           ac.abort()
           await it.return('stop').catch(() => undefined)
         },

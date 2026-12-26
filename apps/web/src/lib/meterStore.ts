@@ -12,7 +12,7 @@ import { useSyncExternalStore } from 'react'
 import OpenAI from 'openai'
 import { Keypair } from '@stellar/stellar-sdk'
 import { FINISH_PAYMENT_REQUIRED, toBaseUnits, type Discovery, type ModelPrice } from '@meter/protocol'
-import { MeterClient, devChannelOpener, friendbot, stellarChannelOpener, type ChannelOpener, type TxSigner } from '@meter/sdk'
+import { MeterClient, OverReportError, devChannelOpener, friendbot, stellarChannelOpener, type ChannelOpener, type TxSigner } from '@meter/sdk'
 import { randomHex } from './utils'
 import { AGENTS, defaultLanguage, languageReminder, preferredModel, systemPrompt } from './agents'
 import { assertWalletNetwork, connectWallet, disconnectWallet, rememberedWallet, walletError, walletSigner, xlmBalance, type ConnectedWallet } from './wallet'
@@ -84,7 +84,17 @@ export interface State {
   messages: Message[]
   log: LogEntry[]
   txCount: number
+  /** the client's completion-token count next to the gateway's, for the whole session */
+  audit: Audit
 }
+
+export interface Audit {
+  own: number
+  gateway: number
+  /** set when the client caught the gateway over-reporting and refused to pay */
+  refused: null | { claimed: number; counted: number }
+}
+const noAudit: Audit = { own: 0, gateway: 0, refused: null }
 
 interface Prefs { model?: string; agent?: string; language?: string }
 const PREFS_KEY = 'meter.prefs'
@@ -99,7 +109,7 @@ const agentById = (id: string) => AGENTS.find((a) => a.id === id) ?? AGENTS[0]!
 const initial: State = {
   gatewayUrl: gatewayUrl(), gateway: 'connecting', discovery: null, mode: null, models: [], model: '', agent: prefs().agent ?? 'assistant', language: prefs().language ?? defaultLanguage(), backend: '', W: 0n, K: 0, priceIn1k: 0n, priceOut1k: 0n,
   status: 'none', deposit: 0n, U: 0n, S: 0n, promptTokens: 0, completionTokens: 0,
-  paying: true, busy: false, messages: [], log: [], txCount: 0,
+  paying: true, busy: false, messages: [], log: [], txCount: 0, audit: noAudit,
   wallet: rememberedWallet(), walletBusy: false, funding: rememberedWallet() ? 'wallet' : 'demo',
 }
 
@@ -114,6 +124,8 @@ class MeterStore {
   state: State = initial
   private listeners = new Set<Listener>()
   private client: MeterClient | null = null
+  /** completion tokens of finished answers, by the client's count and by the gateway's */
+  private audited = { own: 0, gateway: 0 }
   private ai: OpenAI | null = null
   private abort: AbortController | null = null
 
@@ -317,14 +329,36 @@ class MeterStore {
         opener,
         // allow every model the gateway listed at open time; any later price rise is refused
         guard: { budget: deposit, maxPriceOut1k: maxOf(d.models.map((m) => BigInt(m.priceOut1k))), maxPriceIn1k: maxOf(d.models.map((m) => BigInt(m.priceIn1k))), payees: this.payees(d) },
-        onMeter: (ev) => {
+        onMeter: (ev, _l, own) => {
           this.log('meter', `meter${ev.final ? ' · final' : ''} · ${ev.tokens.completion} tokens · U = ${ev.u}`)
+          const a = this.audited
+          this.set({ audit: { own: a.own + own.completion, gateway: a.gateway + ev.tokens.completion, refused: null } })
+          if (ev.final) this.audited = { own: a.own + own.completion, gateway: a.gateway + ev.tokens.completion }
           this.sync()
         },
         onCommit: (amount) => { this.log('commit', `Signed S = ${amount.toLocaleString()}`); this.sync() },
-        onError: (e) => this.log('warn', e.message),
+        onError: (e) => {
+          if (e instanceof OverReportError) {
+            const a = this.audited
+            this.set({ audit: { own: a.own + e.counted.tokens, gateway: a.gateway + e.claimed.tokens, refused: { claimed: e.claimed.tokens, counted: e.counted.tokens } } })
+            this.log('warn', `Gateway claimed ${e.claimed.tokens} tokens, client counted ${e.counted.tokens} · payment refused, closing`)
+            return
+          }
+          this.log('warn', e.message)
+        },
+        // The SDK closes the channel itself when it catches an over-report.
+        onSettled: (r) => {
+          if (this.state.status === 'closed') return
+          this.sync()
+          this.set({ status: 'closed', closeTx: r.txHash, paid: r.paid, refunded: r.refunded, txCount: r.txHash ? 2 : 1 })
+          void this.refreshBalance()
+          this.log('tx', r.txHash ? `Settled · tx ${r.txHash.slice(0, 10)}… · refund ${r.refunded.toLocaleString()}` : 'Closed · nothing settled',
+            this.state.mode === 'stellar' && r.txHash ? explorerUrl('tx', r.txHash) : undefined)
+        },
       })
       client.paying = this.state.paying
+      this.audited = { own: 0, gateway: 0 }
+      this.set({ audit: noAudit })
       this.log('info', `Deploying one-way-channel with ${depositXlm} XLM…`)
       const l = await client.openSession({ deposit })
       this.client = client
@@ -431,12 +465,8 @@ class MeterStore {
     this.log('info', 'Closing channel…')
     try {
       if (this.state.paying && c.ledger && c.ledger.U > c.ledger.S) await c.sign(c.ledger.U)
-      const r = await c.closeSession()
-      this.sync()
-      this.set({ status: 'closed', closeTx: r.txHash, paid: r.paid, refunded: r.refunded, txCount: r.txHash ? 2 : 1 })
-      void this.refreshBalance()
-      this.log('tx', r.txHash ? `Settled · tx ${r.txHash.slice(0, 10)}… · refund ${r.refunded.toLocaleString()}` : 'Nothing signed · funder reclaims the deposit via refund',
-        this.state.mode === 'stellar' && r.txHash ? explorerUrl('tx', r.txHash) : undefined)
+      // onSettled moves the console to closed and logs the settlement.
+      await c.closeSession()
     } catch (e) {
       this.set({ status: 'open' })
       this.log('warn', `Close failed: ${(e as Error).message}`)

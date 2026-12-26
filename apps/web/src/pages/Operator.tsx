@@ -295,6 +295,41 @@ function SessionsCard({ o }: { o: OperatorOverview }) {
   )
 }
 
+const DISHONEST_CHOICES = [10, 25, 50]
+
+/** Demo switch: make this gateway over-report so the console can show the client refusing to pay. */
+function DishonestToggle({ o }: { o: OperatorOverview }) {
+  const s = useOperator()
+  const [pct, setPct] = useState(o.overreportPct || DISHONEST_CHOICES[0]!)
+  const on = o.overreportPct > 0
+  if (o.network === 'stellar:pubnet') return null
+  return (
+    <div className={cn('rounded-md border px-3 py-2.5', on ? 'border-danger/40 bg-danger/10' : 'border-border bg-muted/40')}>
+      <div className="flex items-center justify-between gap-3">
+        <span className="text-sm">
+          Dishonest demo
+          <span className="block font-mono text-[10px] text-muted-foreground">{on ? `over-reporting completion tokens by ${o.overreportPct}%` : 'reports honestly'}</span>
+        </span>
+        <div className="flex items-center gap-2">
+          <select
+            value={pct}
+            onChange={(e) => { const v = Number(e.target.value); setPct(v); if (on) void operator.setDishonest(v) }}
+            aria-label="How much to over-report"
+            disabled={!!s.busy}
+            className="h-8 rounded-md border border-input bg-background px-2 font-mono text-[11px] outline-none focus:border-primary"
+          >
+            {DISHONEST_CHOICES.map((p) => <option key={p} value={p}>+{p}%</option>)}
+          </select>
+          <Switch checked={on} onCheckedChange={(v) => void operator.setDishonest(v ? pct : 0)} label="Over-report tokens (dishonest demo)" />
+        </div>
+      </div>
+      <p className="mt-2 font-mono text-[10px] leading-relaxed text-muted-foreground">
+        New answers claim and bill more tokens than were sent. Clients on the Meter SDK refuse to sign and close the channel; watch the console's Audit panel.
+      </p>
+    </div>
+  )
+}
+
 function GatewayCard({ o }: { o: OperatorOverview }) {
   const now = useOperator().updatedAt ?? o.startedAt
   const rows: [string, React.ReactNode][] = [
@@ -318,6 +353,7 @@ function GatewayCard({ o }: { o: OperatorOverview }) {
             </div>
           ))}
         </dl>
+        <DishonestToggle o={o} />
         <div>
           <p className="mb-2 font-mono text-[10px] text-muted-foreground">providers</p>
           <div className="flex flex-wrap gap-1.5">

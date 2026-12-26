@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
-import { ArrowLeft, ArrowUp, ChevronDown, ExternalLink, LayoutDashboard, Loader2, LogOut, RotateCcw, Server, Wallet } from 'lucide-react'
+import { ArrowLeft, ArrowUp, ChevronDown, ExternalLink, LayoutDashboard, Loader2, LogOut, RotateCcw, Server, ShieldAlert, ShieldCheck, Wallet } from 'lucide-react'
+import { TOLERANCE_MIN_TOKENS, TOLERANCE_PCT } from '@meter/protocol'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
@@ -72,6 +73,55 @@ function MeterPanel() {
         </label>
         <p className="font-mono text-[10px] leading-relaxed text-muted-foreground">
           {fmtUnits(s.priceIn1k, 4)} XLM / 1k prompt · {fmtUnits(s.priceOut1k, 4)} XLM / 1k completion · meter every {s.K} tokens
+        </p>
+      </CardContent>
+    </Card>
+  )
+}
+
+/**
+ * The client's own token count next to the gateway's. The SDK signs only while the gateway's
+ * count stays within tolerance; past it, it refuses, closes the channel and keeps the refund.
+ */
+function AuditPanel() {
+  const s = useMeter()
+  const a = s.audit
+  if (s.status === 'none' || s.status === 'opening') return null
+  const diff = a.gateway - a.own
+  const refused = a.refused
+  const tone = refused ? 'danger' : diff > 0 ? 'primary' : 'signed'
+  const stellar = s.mode === 'stellar'
+  return (
+    <Card className={cn(refused && 'border-danger/40')}>
+      <CardHeader>
+        <CardTitle>Audit</CardTitle>
+        <Badge variant={tone}>
+          {refused ? <ShieldAlert className="size-3" /> : <ShieldCheck className="size-3" />}
+          {refused ? 'over-report refused' : diff > 0 ? `+${diff} within tolerance` : 'counts match'}
+        </Badge>
+      </CardHeader>
+      <CardContent className="space-y-4">
+        {refused && (
+          <div role="alert" className="rounded-md border border-danger/30 bg-danger/10 px-3 py-2.5 text-sm text-danger">
+            <p className="font-medium">Gateway over-reported by {(refused.claimed - refused.counted).toLocaleString()} tokens.</p>
+            <p className="mt-1 text-[13px] leading-relaxed">
+              {s.status === 'closed'
+                ? <>Payment refused, channel closed, {fmtUnits(s.refunded ?? 0n, 5)} XLM refunded.</>
+                : <>Payment refused. Closing the channel with the last honest commitment…</>}
+            </p>
+            {s.status === 'closed' && s.closeTx && (
+              stellar
+                ? <a className="mt-1.5 inline-flex items-center gap-1 font-mono text-[11px] underline-offset-4 hover:underline" href={explorerUrl('tx', s.closeTx)} target="_blank" rel="noreferrer">close tx {short(s.closeTx, 8, 6)} <ExternalLink className="size-3" /></a>
+                : <p className="mt-1.5 font-mono text-[11px]">close tx {short(s.closeTx, 8, 6)} (local chain)</p>
+            )}
+          </div>
+        )}
+        <div className="grid grid-cols-2 gap-4">
+          <Stat label="your count" value={a.own.toLocaleString()} sub="completion tokens" />
+          <Stat label="gateway's count" value={a.gateway.toLocaleString()} sub={diff > 0 ? `+${diff.toLocaleString()} over yours` : diff < 0 ? `${diff.toLocaleString()} (under is fine)` : 'same as yours'} />
+        </div>
+        <p className="font-mono text-[10px] leading-relaxed text-muted-foreground">
+          The SDK counts every token itself and signs only while the gateway's count is within {TOLERANCE_PCT}% or {TOLERANCE_MIN_TOKENS} tokens of its own.
         </p>
       </CardContent>
     </Card>
@@ -595,6 +645,7 @@ export default function Console() {
         <Chat />
         <div className="flex min-h-0 flex-col gap-4 lg:overflow-y-auto">
           <MeterPanel />
+          <AuditPanel />
           <ChannelPanel />
           <div className="min-h-[220px] flex-1 lg:min-h-[200px]"><EventLog /></div>
         </div>

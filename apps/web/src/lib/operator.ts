@@ -15,7 +15,7 @@ export interface OpState {
   /** payee XLM in base units; null = not on the network; undefined = not loaded */
   balance?: bigint | null
   /** what is in progress, for button spinners */
-  busy: null | 'connect' | 'refresh' | 'idle' | `close:${string}` | `model:${string}`
+  busy: null | 'connect' | 'refresh' | 'idle' | 'dishonest' | `close:${string}` | `model:${string}`
   error: string | null
   /** a short confirmation of the last action */
   notice: string | null
@@ -158,6 +158,12 @@ class OperatorStore {
       const n = (b as { closed: number }).closed
       return n === 0 ? 'No idle channels to close' : `Closed ${n} idle channel${n === 1 ? '' : 's'}`
     })
+
+  /** Dishonest-gateway demo: over-report completion tokens on new requests by `pct` (0 = honest). */
+  setDishonest = (pct: number) =>
+    this.act('dishonest', () => this.call('/dishonest', { method: 'POST', body: JSON.stringify({ pct }) }), () =>
+      pct > 0 ? `Dishonest demo on: new answers over-report by ${pct}%` : 'Dishonest demo off: the gateway reports honestly',
+    )
 
   updateModel = (u: ModelUpdate) =>
     this.act(`model:${u.model}`, () => this.call('/models', { method: 'POST', body: JSON.stringify(u) }), () =>

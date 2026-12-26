@@ -4,6 +4,8 @@
  * official OpenAI SDK (2 streamed, 1 not), close, and assert the result on-chain.
  * Then a second channel that is opened and closed without a request: the zero
  * commitment given at open must settle it with the whole deposit refunded.
+ * Last, a channel against the gateway in dishonest mode (over-reporting by 25%):
+ * the client must refuse to sign, and the close must settle only the honest amount.
  * Needs `pnpm testnet:setup` first. The gateway runs in-process with the real
  * Stellar channel adapter; only the model is mocked.
  */
@@ -15,7 +17,7 @@ import { Address, Keypair, rpc, scValToNative, Contract, TransactionBuilder, Acc
 import { getChannelState } from '@stellar/mpp/channel/server'
 import { ConfigSchema, DEFAULT_MODELS, MockBackend, StellarChannelAdapter, Store, createApp, createLogger } from '@meter/gateway'
 import { NETWORK_PASSPHRASE, fromBaseUnits, loadTokenizer } from '@meter/protocol'
-import { DEFAULT_RPC, MeterClient, stellarChannelOpener, withRetry } from '@meter/sdk'
+import { DEFAULT_RPC, MeterClient, OverReportError, stellarChannelOpener, withRetry, type Settled } from '@meter/sdk'
 import { explorer, readEnv } from './env'
 
 await loadTokenizer()
@@ -40,7 +42,7 @@ async function tokenBalance(holder: string): Promise<bigint> {
 
 const channels = new StellarChannelAdapter({ network: cfg.NETWORK, rpcUrl, gatewaySecret: cfg.GATEWAY_SECRET_KEY!, wasmHash: cfg.CHANNEL_WASM_HASH ?? null })
 const store = new Store(cfg.DB_PATH)
-const { app } = createApp({ cfg, models: DEFAULT_MODELS, store, channels, backend: new MockBackend(cfg.MOCK_TOKEN_MS), log: createLogger('warn'), payee: cfg.GATEWAY_PUBLIC_KEY! })
+const { app, settings } = createApp({ cfg, models: DEFAULT_MODELS, store, channels, backend: new MockBackend(cfg.MOCK_TOKEN_MS), log: createLogger('warn'), payee: cfg.GATEWAY_PUBLIC_KEY! })
 const GW = 'http://meter.local'
 const inproc = (async (input: RequestInfo | URL, init?: RequestInit) => app.fetch(new Request(input, init))) as typeof fetch
 
@@ -97,8 +99,37 @@ const li = await idle.openSession({ deposit: IDLE_DEPOSIT })
 const idleSettled = await idle.closeSession()
 console.log(`idle    ${explorer('tx', idleSettled.txHash ?? 'none')} (opened and closed without a request)`)
 const idleClosed = await getChannelState({ channel: li.channel, network: cfg.NETWORK, rpcUrl })
+
+// Dishonest gateway: over-report by 25%. The client signs while the claim is within
+// tolerance, then refuses and closes; only what it signed may be settled.
+settings.overreportPct = 25
+const caught: Error[] = []
+let onSettled!: (s: Settled) => void
+const liarSettledP = new Promise<Settled>((r) => (onSettled = r))
+const victim = new MeterClient({
+  gatewayUrl: GW,
+  fetch: inproc,
+  opener: stellarChannelOpener({ funder: agent, network: cfg.NETWORK, rpcUrl, refundWaitingPeriod: 17_280 }),
+  guard: { budget: DEPOSIT, maxPriceOut1k: 50_000n, payees: [cfg.GATEWAY_PUBLIC_KEY!] },
+  onError: (e) => caught.push(e),
+  onSettled: (s) => onSettled(s),
+})
+const LIAR_DEPOSIT = 10_000_000n
+const lv = await victim.openSession({ deposit: LIAR_DEPOSIT })
+const vai = new OpenAI({ baseURL: victim.baseURL, apiKey: 'none', fetch: victim.fetch, maxRetries: 0 })
+try {
+  const s = await vai.chat.completions.create({ model, stream: true, messages: [{ role: 'user', content: 'Explain payment channels on Stellar in detail, step by step.' }] })
+  for await (const chunk of s) void chunk
+} catch {
+  /* expected: the SDK refuses the over-report and ends the stream */
+}
+const liarSettled = await liarSettledP
+settings.overreportPct = 0
+const refusal = caught.find((e): e is OverReportError => e instanceof OverReportError)
+console.log(`liar    ${explorer('tx', liarSettled.txHash ?? 'none')} (gateway claimed ${refusal?.claimed.tokens} tokens, client counted ${refusal?.counted.tokens})`)
+const liarClosed = await getChannelState({ channel: lv.channel, network: cfg.NETWORK, rpcUrl })
 const checks: [string, boolean][] = [
-  ['no client errors', errors.length === 0],
+  ['no client errors on the honest channels', errors.length === 0],
   ['paid = U (every answer fully signed)', settled.paid === l.U],
   ['refund = D - paid', settled.refunded === DEPOSIT - settled.paid],
   ['channel balance on-chain is 0 after close', closed.balance === 0n],
@@ -106,6 +137,8 @@ const checks: [string, boolean][] = [
   ['gateway received paid minus close fee', gwAfter - gwBefore <= settled.paid && gwAfter - gwBefore > settled.paid - 10_000_000n],
   ['unused channel closes on-chain', idleSettled.txHash !== null],
   ['unused channel pays 0 and refunds the whole deposit', idleSettled.paid === 0n && idleSettled.refunded === IDLE_DEPOSIT && idleClosed.balance === 0n],
+  ['dishonest gateway: client refused to sign the over-report', refusal !== undefined],
+  ['dishonest gateway: close settled only what the client signed', liarSettled.txHash !== null && liarSettled.paid === lv.S && liarSettled.refunded === LIAR_DEPOSIT - lv.S && liarClosed.balance === 0n],
 ]
 for (const [name, ok] of checks) console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}`)
 console.log(`\npaid ${fromBaseUnits(settled.paid)} XLM · refunded ${fromBaseUnits(settled.refunded)} XLM · 2 transactions per channel · ${((Date.now() - t0) / 1000).toFixed(1)} s`)

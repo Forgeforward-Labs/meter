@@ -26,6 +26,12 @@ export const ConfigSchema = z.object({
   /** ~5 s per ledger; 720 ≈ 1 hour to react to a funder's close_start */
   MIN_REFUND_WAIT_LEDGERS: Int(720),
   PAUSE_TIMEOUT_MS: Int(10_000),
+  /**
+   * Demo only, refused on pubnet: over-report completion tokens by this percentage and bill
+   * the inflated count, to show the client refusing to pay. 0 = honest. Also switchable live
+   * from the operator dashboard.
+   */
+  DISHONEST_OVERREPORT_PCT: z.coerce.number().int().min(0).max(100).default(0),
   IDLE_CLOSE_MS: Int(900_000),
   DB_PATH: z.string().default('./data/meter.db'),
   MODEL_BACKEND: z.enum(['mock', 'openai']).default('mock'),

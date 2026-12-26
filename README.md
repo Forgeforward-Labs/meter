@@ -25,12 +25,13 @@ const ai = new OpenAI({ baseURL: meter.baseURL, apiKey: 'x', fetch: meter.fetch 
 - **Models:** a built-in mock, Ollama, OpenRouter and any other OpenAI-compatible upstream. Several models are served at once, each with its own price.
 - **Developer sign-in:** a wallet signs a [SEP-10](https://github.com/stellar/stellar-protocol/blob/master/ecosystem/sep-0010.md) challenge (signed, never submitted, so nothing moves) and gets a token valid for an hour. A wallet only sees its own channels.
 - **Operator API:** off unless `ADMIN_TOKEN` is set. It reports revenue and sessions, closes one channel or all idle ones, and pauses models or changes prices. Price changes are stored and reach new sessions only.
+- **Dishonest-gateway demo:** a switch (`DISHONEST_OVERREPORT_PCT` or the operator dashboard, refused on pubnet) makes the gateway over-report and bill inflated token counts, to show the SDK refusing to pay. See [Dishonest gateway](docs/protocol.md#dishonest-gateway).
 - **Discovery:** `/.well-known/meter` lists the payee, network, models and prices.
 
 ### SDK (`packages/sdk`)
 - **One wrapper for the OpenAI SDK:** `MeterClient` wraps its `fetch` and handles signing, the 402 retry and closing.
 - **Guard:** a budget cap, a maximum price per token, and the payees the agent agrees to pay.
-- **Token-count check:** the agent counts tokens itself, so the gateway can't overcharge.
+- **Token-count check:** the agent counts tokens itself and signs only claims within 2% or 8 tokens of its own count. Past that it raises `OverReportError` with both counts, refuses to sign and closes the channel with the last honest commitment.
 - **Any gateway:** `gatewayUrl` can point at a self-hosted gateway, including one behind a path prefix. Only that gateway's completions are metered; other requests pass through untouched.
 
 ### Contract (`contracts/one-way-channel`)
@@ -41,9 +42,10 @@ const ai = new OpenAI({ baseURL: meter.baseURL, apiKey: 'x', fetch: meter.fetch 
 - **Console (`#console`):** chat with a live cost meter, a channel panel, a stop-paying switch, explorer links, and Markdown answers with highlighted code. Also:
   - agent presets, a model picker grouped by provider, and a reply-language choice;
   - a gateway picker to switch to another gateway, locked while a channel is open;
+  - an **Audit** panel with your token count next to the gateway's, and a banner with the refund and close transaction when the client catches an over-report;
   - browser wallets (Freighter, xBull, Albedo, LOBSTR, Hana, Rabet) fund the channel and receive the refund.
 - **Developer dashboard (`#dashboard`):** wallet sign-in, balance with a testnet Friendbot button, spend per day and per model, channels with Close, and a CSV export.
-- **Operator dashboard (`#operator`):** opened with the admin token. XLM settled and still owed, the payee balance, earnings per day and per model, every session with Close and Close idle, and models that can be paused or repriced.
+- **Operator dashboard (`#operator`):** opened with the admin token. XLM settled and still owed, the payee balance, earnings per day and per model, every session with Close and Close idle, models that can be paused or repriced, and the dishonest-demo switch.
 
 ### Scripts and examples
 - **`pnpm demo`:** one command that sets up testnet keys, funds accounts, creates the admin token, and starts the gateway and web app.
@@ -52,7 +54,7 @@ const ai = new OpenAI({ baseURL: meter.baseURL, apiKey: 'x', fetch: meter.fetch 
 
 ### How far each part is verified
 - **Tests:** protocol, SDK and gateway suites (`pnpm test`), with typecheck and lint.
-- **On testnet:** the end-to-end run (`pnpm e2e:testnet`), the headless agent, funding and refunds from a real browser wallet, the developer sign-in endpoints, and the operator API's "off" response.
+- **On testnet:** the end-to-end run (`pnpm e2e:testnet`, including the unused-channel refund and the dishonest gateway), the headless agent, funding and refunds from a real browser wallet, the developer sign-in endpoints, and the operator API's "off" response.
 - **Against a local gateway only:** both dashboards. Neither has been tried with a wallet extension signing in or with real testnet channels.
 
 Known limits are listed under [What is mocked or unfinished](#what-is-mocked-or-unfinished).
@@ -72,7 +74,7 @@ In the console, open a channel: with **Connect wallet** your own wallet signs th
 
 ```bash
 pnpm testnet:setup   # Friendbot-funds a gateway and an agent account, installs the pinned wasm, writes .env
-pnpm e2e:testnet     # deploy a channel with 2 XLM, 3 metered completions, close, check balances on-chain; then open and close an unused channel and check the full refund
+pnpm e2e:testnet     # deploy a channel with 2 XLM, 3 metered completions, close, check balances on-chain; then open and close an unused channel and check the full refund, then run a channel against the gateway in dishonest mode and check only the honest amount settles
 ```
 
 A run from Dec 23, 2026 (3 completions, 4395 base units consumed and paid, 1.9995605 XLM refunded):
@@ -118,7 +120,7 @@ The API behind it, for your own tools: `GET /v1/auth?account=G…` returns the c
 - the models with a **serving** switch and their prices. A paused model leaves discovery and refuses requests, even in open sessions. New prices reach new sessions only, because each session keeps the prices it opened with. Changes are kept in the gateway database across restarts; **Reset** goes back to the configured prices;
 - the latest 100 sessions with funder, consumed, signed and unsigned amounts, **Close** to settle one now, and **Close idle** for every open channel idle longer than a chosen time.
 
-The API behind it, all with `Authorization: Bearer <ADMIN_TOKEN>`: `GET /v1/admin/overview` (`OperatorOverview` in `@meter/protocol`), `POST /v1/admin/sessions/:id/close`, `POST /v1/admin/close-idle {idleMs}` and `POST /v1/admin/models {model, enabled?, priceIn1k?, priceOut1k?, reset?}` with prices in base units per 1k tokens. Wrong tokens are rate limited. The credit window W stays what it was at startup, so raising prices far above the configured ones shrinks the window in tokens until a restart.
+The API behind it, all with `Authorization: Bearer <ADMIN_TOKEN>`: `GET /v1/admin/overview` (`OperatorOverview` in `@meter/protocol`), `POST /v1/admin/sessions/:id/close`, `POST /v1/admin/close-idle {idleMs}`, `POST /v1/admin/models {model, enabled?, priceIn1k?, priceOut1k?, reset?}` with prices in base units per 1k tokens, and `POST /v1/admin/dishonest {pct}` for the dishonest-gateway demo (0 = honest). Wrong tokens are rate limited. The credit window W stays what it was at startup, so raising prices far above the configured ones shrinks the window in tokens until a restart.
 
 ### Point the SDK at your own gateway
 
