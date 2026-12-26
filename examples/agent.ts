@@ -43,7 +43,7 @@ console.log(`opened ${session.sessionId} · channel ${session.channel} · deploy
 if (d.channelMode === 'stellar') console.log(`  ${link('tx', session.deployTx)}`)
 
 // The only change from a plain OpenAI script: baseURL and fetch.
-const ai = new OpenAI({ baseURL: `${GATEWAY}/v1`, apiKey: 'not-needed', fetch: meter.fetch })
+const ai = new OpenAI({ baseURL: meter.baseURL, apiKey: 'not-needed', fetch: meter.fetch })
 
 for (const q of ['What is a payment channel?', 'How much does this cost?', 'Why Stellar?']) {
   const stream = await ai.chat.completions.create({ model: d.models[0]!.id, stream: true, messages: [{ role: 'user', content: q }] })

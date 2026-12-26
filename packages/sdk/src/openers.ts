@@ -1,4 +1,5 @@
 import type { Discovery } from '@meter/protocol'
+import { normalizeGatewayUrl } from './url'
 
 export interface OpenChannelParams {
   deposit: bigint
@@ -25,7 +26,7 @@ export function devChannelOpener(gatewayUrl: string, fetchImpl: typeof fetch = f
   return {
     async open(p) {
       if (p.discovery.channelMode !== 'local') throw new Error('devChannelOpener needs a gateway in CHANNEL_MODE=local')
-      const res = await fetchImpl(`${gatewayUrl.replace(/\/$/, '')}/dev/channels`, {
+      const res = await fetchImpl(`${normalizeGatewayUrl(gatewayUrl)}/dev/channels`, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ commitmentKey: p.commitmentKey, deposit: p.deposit.toString() }),

@@ -294,7 +294,7 @@ class MeterStore {
       this.log('info', `Deploying one-way-channel with ${depositXlm} XLM…`)
       const l = await client.openSession({ deposit })
       this.client = client
-      this.ai = new OpenAI({ baseURL: `${GATEWAY_URL}/v1`, apiKey: 'not-needed', fetch: client.fetch, dangerouslyAllowBrowser: true, maxRetries: 0 })
+      this.ai = new OpenAI({ baseURL: client.baseURL, apiKey: 'not-needed', fetch: client.fetch, dangerouslyAllowBrowser: true, maxRetries: 0 })
       this.set({ status: 'open', opening: undefined, channel: l.channel, deployTx: l.deployTx, deposit: l.deposit, txCount: 1 })
       void this.refreshBalance()
       this.log('tx', `Channel deployed · tx ${l.deployTx.slice(0, 10)}…`, d.channelMode === 'stellar' ? explorerUrl('tx', l.deployTx) : undefined)

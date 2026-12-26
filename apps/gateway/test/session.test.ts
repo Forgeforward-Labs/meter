@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import OpenAI from 'openai'
 import { Keypair } from '@stellar/stellar-sdk'
 import { costOf, countPromptTokens, signCommitment } from '@meter/protocol'
-import { OverReportError, PayeeNotAllowedError, PriceTooHighError, BudgetExceededError } from '@meter/sdk'
+import { OverReportError, PayeeNotAllowedError, PriceTooHighError, BudgetExceededError, devChannelOpener } from '@meter/sdk'
 import { mockAnswer } from '../src/backends/mock'
 import { Store } from '../src/store'
 import { GW, MODEL, makeClient, makeGateway } from './harness'
@@ -52,6 +52,26 @@ describe('full metered session', () => {
     expect(gw.channels.txCount).toBe(2) // NF-1: deploy + close
     const ch = gw.channels.get(ledger.channel)!
     expect(ch.payouts).toEqual({ recipient: ledger.U, funder: D - ledger.U })
+  })
+
+  it('works against a self-hosted gateway behind a path prefix, given in OpenAI form', async () => {
+    const gw = makeGateway({ WINDOW_TOKENS: '256', METER_INTERVAL: '32' })
+    // A reverse proxy that serves the gateway under /meter and nothing else.
+    const proxied = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const u = new URL(input instanceof Request ? input.url : String(input))
+      if (!u.pathname.startsWith('/meter/')) return new Response('not found', { status: 404 })
+      u.pathname = u.pathname.slice('/meter'.length)
+      return gw.fetch(u.href, init)
+    }) as typeof fetch
+    const client = makeClient(gw, { gatewayUrl: `${GW}/meter/v1/`, fetch: proxied, opener: devChannelOpener(`${GW}/meter`, proxied) })
+    expect(client.baseURL).toBe(`${GW}/meter/v1`)
+    const ledger = await client.openSession({ deposit: D })
+    const ai = new OpenAI({ baseURL: client.baseURL, apiKey: 'unused', fetch: client.fetch, maxRetries: 0 })
+    const r = await ai.chat.completions.create({ model: MODEL, messages: [{ role: 'user', content: 'prefix' }] })
+    expect(r.choices[0]?.message?.content).toBe(mockAnswer('prefix'))
+    expect(ledger.U > 0n).toBe(true)
+    const settled = await client.closeSession()
+    expect(settled.paid).toBe(ledger.U)
   })
 
   it('GET /v1/stats reports real totals and the latest session, with no keys or addresses', async () => {

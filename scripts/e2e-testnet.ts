@@ -60,7 +60,7 @@ console.log(`channel ${explorer('contract', l.channel)}`)
 const opened = await getChannelState({ channel: l.channel, network: cfg.NETWORK, rpcUrl })
 if (opened.balance !== DEPOSIT) throw new Error(`channel balance ${opened.balance} != deposit ${DEPOSIT}`)
 
-const ai = new OpenAI({ baseURL: `${GW}/v1`, apiKey: 'none', fetch: meter.fetch, maxRetries: 0 })
+const ai = new OpenAI({ baseURL: meter.baseURL, apiKey: 'none', fetch: meter.fetch, maxRetries: 0 })
 const model = DEFAULT_MODELS[0]!.id
 for (const [i, q] of ['What is a payment channel?', 'How much does it cost?', 'Why Stellar?'].entries()) {
   const tq = Date.now()

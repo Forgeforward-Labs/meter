@@ -5,7 +5,7 @@ Meter is an OpenAI-compatible LLM gateway that charges per token over Stellar MP
 ```ts
 const meter = new MeterClient({ gatewayUrl, opener, guard: { budget, maxPriceOut1k, payees } })
 await meter.openSession({ deposit: 10_000_000n })                        // 1 XLM
-const ai = new OpenAI({ baseURL: `${gatewayUrl}/v1`, apiKey: 'x', fetch: meter.fetch })  // the 2-line change
+const ai = new OpenAI({ baseURL: meter.baseURL, apiKey: 'x', fetch: meter.fetch })        // the 2-line change
 ```
 
 ## Status
@@ -64,6 +64,18 @@ pnpm dev           # gateway + web console at http://localhost:5173/#console
 The console reads the gateway's `/.well-known/meter`. Against a local gateway it uses the fake chain. Against a `CHANNEL_MODE=stellar` gateway, the deposit comes from a connected browser wallet or, without one, a throwaway testnet wallet funded by Friendbot, so no secret key is ever configured in the web app. The wallet signs one transaction, the channel deploy, which also makes its address the refund target. Per-token commitments are signed by a separate key generated in the tab (the contract takes a commitment key apart from the funder), so streaming never triggers a wallet popup and the wallet key never signs anything else. The wallet kit is loaded only when you click Connect wallet. Point it at another gateway with `VITE_METER_URL`. The landing page reads `GET /v1/stats` (session, token and transaction totals plus the latest session, with no keys or addresses), so its live-session card and transaction comparison show this gateway's real numbers, and fall back to a labelled example when the gateway is unreachable or has metered nothing yet. To make the credit window easy to hit in a demo, start the gateway with `WINDOW_TOKENS=40 METER_INTERVAL=8`.
 
 Configuration is in `.env.example`.
+
+### Point the SDK at your own gateway
+
+`gatewayUrl` can be any Meter gateway, including one you run yourself. The SDK normalizes it, so these all mean the same gateway:
+
+```ts
+new MeterClient({ gatewayUrl: 'https://meter.example.com', opener, guard })
+new MeterClient({ gatewayUrl: 'https://meter.example.com/v1/', opener, guard })   // the OpenAI-style base URL works too
+new MeterClient({ gatewayUrl: 'https://example.com/meter', opener, guard })        // behind a reverse proxy, under a path prefix
+```
+
+Use `meter.baseURL` (the gateway plus `/v1`) as the OpenAI SDK's `baseURL`. The address must be an absolute `http` or `https` URL with no query string; anything else throws a `TypeError` when the client is created. Only chat completions sent to that gateway are metered and paid for: requests that `meter.fetch` sends anywhere else go out unchanged, without the session header and without signing anything. Keep `guard.payees` set to your gateway's payee account (from its `/.well-known/meter`), so the client refuses to pay a gateway it doesn't expect. The headless agent reads the address from `METER_URL` (`METER_URL=https://meter.example.com pnpm demo:agent`), and the web console from `VITE_METER_URL`.
 
 ### Real models: Ollama, OpenRouter and Claude (optional)
 

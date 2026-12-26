@@ -18,6 +18,7 @@ import {
 import { DepositExhaustedError, GatewayError, OverReportError } from './errors'
 import { Guard, type GuardConfig } from './guard'
 import type { ChannelOpener } from './openers'
+import { isGatewayCompletions, normalizeGatewayUrl } from './url'
 
 export interface SessionLedger {
   sessionId: string
@@ -40,6 +41,10 @@ export interface Settled {
 }
 
 export interface MeterClientOptions {
+  /**
+   * Any Meter gateway, yours included: `https://meter.example.com`, with or without
+   * a trailing `/v1`, and with a path prefix if it sits behind a proxy.
+   */
   gatewayUrl: string
   guard: GuardConfig
   opener: ChannelOpener
@@ -64,7 +69,10 @@ async function apiError(res: Response): Promise<GatewayError> {
 export class MeterClient {
   readonly guard: Guard
   readonly commitmentKey: Keypair
+  /** The gateway, normalized: no trailing slash, no `/v1`. */
   readonly gatewayUrl: string
+  /** Pass as the OpenAI SDK's `baseURL`: `${gatewayUrl}/v1`. */
+  readonly baseURL: string
   discovery: Discovery | null = null
   ledger: SessionLedger | null = null
   /** Demo switch: when false, the client stops signing (the gateway pauses, then aborts). */
@@ -76,7 +84,8 @@ export class MeterClient {
 
   constructor(o: MeterClientOptions) {
     this.o = o
-    this.gatewayUrl = o.gatewayUrl.replace(/\/$/, '')
+    this.gatewayUrl = normalizeGatewayUrl(o.gatewayUrl)
+    this.baseURL = `${this.gatewayUrl}/v1`
     this.guard = new Guard(o.guard)
     this.commitmentKey = o.commitmentKey ?? Keypair.random()
     this.f = o.fetch ?? globalThis.fetch.bind(globalThis)
@@ -170,10 +179,14 @@ export class MeterClient {
     this.background(claimedU)
   }
 
-  /** fetch wrapper: pass as `fetch` to the OpenAI SDK (SDK-2). */
+  /**
+   * fetch wrapper: pass as `fetch` to the OpenAI SDK (SDK-2). Only chat completions on
+   * this client's gateway are metered and paid; any other request goes out untouched,
+   * so the session id and commitments never reach another host.
+   */
   readonly fetch: typeof fetch = async (input, init) => {
     const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
-    if (!url.includes('/chat/completions')) return this.f(input, init)
+    if (!isGatewayCompletions(url, this.gatewayUrl)) return this.f(input, init)
     const l = this.requireLedger()
     const rawBody = init?.body ?? (input instanceof Request ? await input.clone().text() : undefined)
     if (typeof rawBody !== 'string') throw new TypeError('meterFetch needs a JSON string body')
