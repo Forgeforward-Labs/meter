@@ -8,7 +8,7 @@ pnpm monorepo, TypeScript strict, Node 20+.
 - One-command testnet demo (keys, wasm, gateway, web): `pnpm demo`
 - Run headless agent against it: `pnpm demo:agent`
 - Web demo: `pnpm web`
-- Testnet: `pnpm testnet:setup` once, then `pnpm e2e:testnet` (real deploy and close)
+- Testnet: `pnpm testnet:setup` once, then `pnpm e2e:testnet` (real deploy and close), `pnpm demo:crash` (gateway killed mid-answer and restarted)
 
 Layout: `packages/protocol` (shared types, bigint money math, commitment bytes), `packages/sdk` (MeterClient, guard, fetch wrapper), `apps/gateway` (Hono server, SQLite store, metering), `apps/web` (demo UI), `examples/`.
 

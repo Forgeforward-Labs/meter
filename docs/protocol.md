@@ -41,7 +41,7 @@ It binds the channel, network and amount, so a commitment cannot be replayed els
 | Over-reporting gateway gets no signature, session closed | › adversarial; `apps/gateway/test/dishonest.test.ts` |
 | An unused channel settles with the whole deposit refunded | `session.test.ts` › zero commitment; `pnpm e2e:testnet` |
 | Forged / replayed / lower / over-deposit commitments rejected | › adversarial |
-| Restart keeps the last verified `S` | › durability |
+| Restart keeps the last verified `S` | › durability; `pnpm demo:crash` (a real gateway process killed with SIGKILL mid-answer on testnet) |
 | Exactly 2 chain transactions per session | › full metered session |
 
 ## Dishonest gateway

@@ -19,7 +19,7 @@ const ai = new OpenAI({ baseURL: meter.baseURL, apiKey: 'x', fetch: meter.fetch 
 ### Gateway (`apps/gateway`)
 - **Drop-in for the OpenAI API:** existing OpenAI client code works against it, for streamed (SSE) and plain JSON replies.
 - **Live metering:** tokens are counted as they stream. When the agent runs out of credit the gateway pauses and asks for a new commitment (HTTP 402), and it stops if the agent's count and its own disagree.
-- **Persisted before acknowledged:** every commitment is stored in SQLite before the gateway confirms it.
+- **Persisted before acknowledged:** every commitment is stored in SQLite before the gateway confirms it, so a gateway that crashes mid-answer comes back with the session open at the last signed amount (`pnpm demo:crash` shows it on testnet).
 - **Closing:** a channel settles for the highest signed amount and the rest is refunded to the funder. Idle channels close on their own. The SDK signs a commitment for 0 when it opens, so a channel that is opened and closed without a request still settles on-chain with the whole deposit refunded.
 - **Two kinds of channel:** a simulated chain for development and tests, or the Stellar testnet (the contract is deployed, checked and closed on chain).
 - **Models:** a built-in mock, Ollama, OpenRouter and any other OpenAI-compatible upstream. Several models are served at once, each with its own price.
@@ -51,10 +51,11 @@ const ai = new OpenAI({ baseURL: meter.baseURL, apiKey: 'x', fetch: meter.fetch 
 - **`pnpm demo`:** one command that sets up testnet keys, funds accounts, creates the admin token, and starts the gateway and web app.
 - **`pnpm demo:agent`:** a headless agent (`examples/agent.ts`) on local or Stellar channels.
 - **`pnpm testnet:setup` and `pnpm e2e:testnet`:** a real deploy and close on testnet.
+- **`pnpm demo:crash`:** kills a real gateway process mid-answer on testnet, restarts it, and shows the session carrying on and the close settling exactly what the agent signed.
 
 ### How far each part is verified
 - **Tests:** protocol, SDK and gateway suites (`pnpm test`), with typecheck and lint.
-- **On testnet:** the end-to-end run (`pnpm e2e:testnet`, including the unused-channel refund and the dishonest gateway), the headless agent, funding and refunds from a real browser wallet, the developer sign-in endpoints, and the operator API's "off" response.
+- **On testnet:** the end-to-end run (`pnpm e2e:testnet`, including the unused-channel refund and the dishonest gateway), the crash-recovery run (`pnpm demo:crash`), the headless agent, funding and refunds from a real browser wallet, the developer sign-in endpoints, and the operator API's "off" response.
 - **Against a local gateway only:** both dashboards. Neither has been tried with a wallet extension signing in or with real testnet channels.
 
 Known limits are listed under [What is mocked or unfinished](#what-is-mocked-or-unfinished).
@@ -75,7 +76,10 @@ In the console, open a channel: with **Connect wallet** your own wallet signs th
 ```bash
 pnpm testnet:setup   # Friendbot-funds a gateway and an agent account, installs the pinned wasm, writes .env
 pnpm e2e:testnet     # deploy a channel with 2 XLM, 3 metered completions, close, check balances on-chain; then open and close an unused channel and check the full refund, then run a channel against the gateway in dishonest mode and check only the honest amount settles
+pnpm demo:crash      # kill the gateway with SIGKILL mid-answer, restart it on the same database, carry on, close and check the payout
 ```
+
+`pnpm demo:crash` runs the gateway as its own process with a fresh database. It streams a long answer, kills the gateway once a few commitments are acknowledged, then shows what was on disk (the last signed `S` and its signature), restarts the gateway, asks one more question on the same channel and closes. The gateway can lose at most the tokens it sent past the last signature (never more than one credit window); the agent pays only what it signed. A run from Dec 26, 2026: killed at S = 1990 with 2150 delivered, resumed at S = 1990, closed for 3125 base units with 1.9996875 XLM refunded ([close](https://stellar.expert/explorer/testnet/tx/d57af480860d2aa2a785815772f894ff5c6a8a7d03266328e3b6fa2ab0c87d4c)).
 
 A run from Dec 23, 2026 (3 completions, 4395 base units consumed and paid, 1.9995605 XLM refunded):
 

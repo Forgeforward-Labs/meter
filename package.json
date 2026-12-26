@@ -18,7 +18,8 @@
     "demo": "tsx scripts/demo.ts",
     "demo:agent": "tsx --env-file-if-exists=.env examples/agent.ts",
     "testnet:setup": "tsx scripts/testnet-setup.ts",
-    "e2e:testnet": "tsx scripts/e2e-testnet.ts"
+    "e2e:testnet": "tsx scripts/e2e-testnet.ts",
+    "demo:crash": "tsx scripts/crash-demo.ts"
   },
   "devDependencies": {
     "@types/node": "^22.10.0",
