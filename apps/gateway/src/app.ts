@@ -20,6 +20,8 @@ import type { Logger } from './logger'
 import { metered, prepare, type MeterSettings } from './meter'
 import { SessionManager } from './sessions'
 import { WalletAuth } from './auth'
+import { RateLimiter, StreamSlots } from './limits'
+import { getConnInfo } from '@hono/node-server/conninfo'
 import { ModelRegistry } from './models'
 import { adminGuard, operatorOverview } from './operator'
 import type { Store } from './store'
@@ -50,7 +52,10 @@ const ChatRequest = z
   .passthrough()
 
 function fail(c: Context, e: unknown, log: Logger): Response {
-  if (e instanceof MeterError) return c.json(e.toBody(), e.status as 400)
+  if (e instanceof MeterError) {
+    if (e.retryAfter !== undefined) c.header('retry-after', String(e.retryAfter))
+    return c.json(e.toBody(), e.status as 400)
+  }
   if (e instanceof z.ZodError) return c.json({ error: { code: 'bad_request', message: e.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; ') } }, 400)
   log.error({ err: (e as Error).message }, 'unhandled')
   return c.json({ error: { code: 'internal', message: 'internal error' } }, 500)
@@ -64,21 +69,6 @@ async function body<T>(c: Context, schema: z.ZodType<T>): Promise<T> {
     throw new MeterError('bad_request', 'body must be JSON')
   }
   return schema.parse(raw)
-}
-
-/** Simple fixed-window limiter for session opens (per IP). */
-function limiter(perMin: number) {
-  const hits = new Map<string, { n: number; at: number }>()
-  return (key: string): boolean => {
-    const now = Date.now()
-    const h = hits.get(key)
-    if (!h || now - h.at > 60_000) {
-      hits.set(key, { n: 1, at: now })
-      return true
-    }
-    h.n++
-    return h.n <= perMin
-  }
 }
 
 export function createApp(d: AppDeps) {
@@ -105,12 +95,26 @@ export function createApp(d: AppDeps) {
     minRefundWait: cfg.MIN_REFUND_WAIT_LEDGERS,
     models: () => registry.active(),
   })
-  const allowOpen = limiter(cfg.SESSION_OPEN_PER_MIN)
-  const allowAuth = limiter(30)
+  const opens = new RateLimiter(cfg.SESSION_OPEN_PER_MIN)
+  const signIns = new RateLimiter(30)
+  const chatsPerIp = new RateLimiter(cfg.CHAT_PER_MIN)
+  const chatsPerSession = new RateLimiter(cfg.CHAT_SESSION_PER_MIN)
+  const slots = new StreamSlots(cfg.CHAT_SESSION_CONCURRENCY, cfg.CHAT_MAX_ACTIVE)
   const auth = new WalletAuth({ networkPassphrase: NETWORK_PASSPHRASE[cfg.NETWORK], ...(cfg.AUTH_SECRET ? { secret: cfg.AUTH_SECRET } : {}) })
   /** SEP-10 home and web-auth domain: the host the client reached, the same for challenge and answer. */
   const authDomain = (c: Context) => new URL(c.req.url).host
-  const clientIp = (c: Context) => c.req.header('x-forwarded-for')?.split(',')[0]?.trim() ?? 'local'
+  /** Rate-limit key: the proxy-added X-Forwarded-For entry when TRUST_PROXY is set, else the socket address. */
+  const clientIp = (c: Context): string => {
+    if (cfg.TRUST_PROXY) {
+      const hops = c.req.header('x-forwarded-for')?.split(',').map((s) => s.trim()).filter(Boolean)
+      if (hops?.length) return hops[hops.length - 1]!
+    }
+    try {
+      return getConnInfo(c).remote.address ?? 'local'
+    } catch {
+      return 'local' // in-process requests (tests) have no socket
+    }
+  }
   const app = new Hono()
   // No allowHeaders list: Hono reflects the requested headers, so SDKs that add their own (OpenAI's x-stainless-*) work from browsers.
   app.use('*', cors({ origin: cfg.CORS_ORIGIN, exposeHeaders: ['x-meter-consumed', 'x-meter-signed'] }))
@@ -156,7 +160,7 @@ export function createApp(d: AppDeps) {
 
   app.post('/v1/sessions', async (c) => {
     try {
-      if (!allowOpen(clientIp(c))) throw new MeterError('rate_limited', 'too many session opens')
+      opens.check(clientIp(c), 'too many session opens')
       const req = await body(c, OpenSessionRequest)
       const rt = await mgr.open(req.channel, req.commitmentKey, req.zeroSignature)
       const v = mgr.view(rt)
@@ -198,7 +202,7 @@ export function createApp(d: AppDeps) {
   // Developer dashboard: sign in with the funding wallet, then read what it spent and close its channels.
   app.get('/v1/auth', (c) => {
     try {
-      if (!allowAuth(clientIp(c))) throw new MeterError('rate_limited', 'too many sign-in attempts')
+      signIns.check(clientIp(c), 'too many sign-in attempts')
       return c.json(auth.challenge(c.req.query('account') ?? '', authDomain(c)))
     } catch (e) {
       return fail(c, e, log)
@@ -207,7 +211,7 @@ export function createApp(d: AppDeps) {
 
   app.post('/v1/auth', async (c) => {
     try {
-      if (!allowAuth(clientIp(c))) throw new MeterError('rate_limited', 'too many sign-in attempts')
+      signIns.check(clientIp(c), 'too many sign-in attempts')
       const req = await body(c, z.object({ transaction: z.string().min(1).max(10_000) }))
       return c.json(auth.exchange(req.transaction, authDomain(c)))
     } catch (e) {
@@ -239,12 +243,12 @@ export function createApp(d: AppDeps) {
 
   // Operator dashboard: Authorization: Bearer <ADMIN_TOKEN>. Failed attempts are rate limited per IP.
   const checkAdmin = adminGuard(cfg.ADMIN_TOKEN)
-  const adminFailures = limiter(20)
+  const adminFailures = new RateLimiter(20)
   app.use('/v1/admin/*', async (c, next) => {
     try {
       checkAdmin(c.req.header('authorization'))
     } catch (e) {
-      if (e instanceof MeterError && e.code === 'unauthorized' && !adminFailures(clientIp(c))) {
+      if (e instanceof MeterError && e.code === 'unauthorized' && adminFailures.take(clientIp(c)) > 0) {
         return fail(c, new MeterError('rate_limited', 'too many failed admin attempts'), log)
       }
       return fail(c, e, log)
@@ -327,10 +331,14 @@ export function createApp(d: AppDeps) {
   })
 
   app.post('/v1/chat/completions', async (c) => {
+    let release = () => {}
     try {
+      chatsPerIp.check(clientIp(c), 'too many chat requests from this address')
       const sid = c.req.header(METER_SESSION_HEADER)
       if (!sid) throw new MeterError('session_not_found', `missing ${METER_SESSION_HEADER} header`)
       const rt = mgr.get(sid)
+      chatsPerSession.check(rt.id, 'too many chat requests for this session')
+      release = slots.acquire(rt.id)
       const req = await body(c, ChatRequest)
       const model = registry.get(req.model)
       if (model && !model.enabled) throw new MeterError('model_not_found', `model ${req.model} is paused by the operator`)
@@ -359,6 +367,7 @@ export function createApp(d: AppDeps) {
           if (r.value.type === 'delta') text += r.value.text
           else last = r.value.event
         }
+        release()
         const ev = last!
         c.header('x-meter-consumed', ev.u)
         c.header('x-meter-signed', ev.s)
@@ -385,6 +394,7 @@ export function createApp(d: AppDeps) {
           try {
             const r = await it.next()
             if (r.done) {
+              release()
               ctrl.enqueue(enc.encode('data: [DONE]\n\n'))
               ctrl.close()
               return
@@ -404,6 +414,7 @@ export function createApp(d: AppDeps) {
               ctrl.enqueue(enc.encode(`event: ${METER_EVENT}\ndata: ${JSON.stringify(ev)}\n\n`))
             }
           } catch (e) {
+            release()
             // The client went away while a chunk was in flight: nothing to report.
             if (cancelled) return
             log.error({ err: (e as Error).message }, 'stream failed')
@@ -414,12 +425,14 @@ export function createApp(d: AppDeps) {
           cancelled = true
           ac.abort()
           await it.return('stop').catch(() => undefined)
+          release()
         },
       })
       return new Response(stream, {
         headers: { 'content-type': 'text/event-stream', 'cache-control': 'no-cache', connection: 'keep-alive', 'x-accel-buffering': 'no' },
       })
     } catch (e) {
+      release()
       return fail(c, e, log)
     }
   })

@@ -28,12 +28,15 @@ export class MeterError extends Error {
   readonly code: ErrorCode
   readonly status: number
   readonly required?: bigint
-  constructor(code: ErrorCode, message: string, opts?: { required?: bigint }) {
+  /** On rate_limited: seconds to wait before retrying, sent as the Retry-After header. */
+  readonly retryAfter?: number
+  constructor(code: ErrorCode, message: string, opts?: { required?: bigint; retryAfter?: number }) {
     super(message)
     this.name = 'MeterError'
     this.code = code
     this.status = ERROR_STATUS[code]
     if (opts?.required !== undefined) this.required = opts.required
+    if (opts?.retryAfter !== undefined) this.retryAfter = opts.retryAfter
   }
   toBody(): ErrorBody {
     const body: ErrorBody = { error: { code: this.code, message: this.message } }

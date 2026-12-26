@@ -53,6 +53,20 @@ export const ConfigSchema = z.object({
   CLAUDE_MODELS: Opt,
   MOCK_TOKEN_MS: z.coerce.number().int().nonnegative().default(20),
   SESSION_OPEN_PER_MIN: Int(20),
+  /** chat requests per client IP per minute (a paid pause's retry counts too) */
+  CHAT_PER_MIN: Int(60),
+  /** chat requests per session per minute */
+  CHAT_SESSION_PER_MIN: Int(30),
+  /** chat requests one session may have in flight at once */
+  CHAT_SESSION_CONCURRENCY: Int(2),
+  /** chat requests in flight across the whole gateway; caps the upstream model bill */
+  CHAT_MAX_ACTIVE: Int(32),
+  /**
+   * Behind a reverse proxy (Railway, Fly, nginx): take the client IP from the last
+   * X-Forwarded-For entry, the one the proxy added. Off: the socket address, and
+   * X-Forwarded-For is ignored, since any caller can set it.
+   */
+  TRUST_PROXY: z.enum(['true', 'false', '1', '0', '']).default('false').transform((v) => v === 'true' || v === '1'),
   LOG_LEVEL: z.string().default('info'),
   /** allow CORS from the web demo */
   CORS_ORIGIN: z.string().default('*'),

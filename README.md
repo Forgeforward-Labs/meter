@@ -26,6 +26,7 @@ const ai = new OpenAI({ baseURL: meter.baseURL, apiKey: 'x', fetch: meter.fetch 
 - **Developer sign-in:** a wallet signs a [SEP-10](https://github.com/stellar/stellar-protocol/blob/master/ecosystem/sep-0010.md) challenge (signed, never submitted, so nothing moves) and gets a token valid for an hour. A wallet only sees its own channels.
 - **Operator API:** off unless `ADMIN_TOKEN` is set. It reports revenue and sessions, closes one channel or all idle ones, and pauses models or changes prices. Price changes are stored and reach new sessions only.
 - **Dishonest-gateway demo:** a switch (`DISHONEST_OVERREPORT_PCT` or the operator dashboard, refused on pubnet) makes the gateway over-report and bill inflated token counts, to show the SDK refusing to pay. See [Dishonest gateway](docs/protocol.md#dishonest-gateway).
+- **Rate limits:** session opens and chat requests per client IP, chat requests per session, and requests in flight per session and across the gateway, which caps what an upstream model can bill. Over a limit the gateway answers 429 with `Retry-After`. Set `TRUST_PROXY=true` behind a reverse proxy, so the limits key on the address the proxy saw rather than an `X-Forwarded-For` the caller wrote. Settings are in `.env.example`.
 - **Discovery:** `/.well-known/meter` lists the payee, network, models and prices.
 
 ### SDK (`packages/sdk`)
