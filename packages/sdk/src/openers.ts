@@ -21,15 +21,18 @@ export interface ChannelOpener {
   open(p: OpenChannelParams): Promise<OpenedChannel>
 }
 
-/** Uses the gateway's /dev/channels fake chain (CHANNEL_MODE=local only). */
-export function devChannelOpener(gatewayUrl: string, fetchImpl: typeof fetch = fetch): ChannelOpener {
+/**
+ * Uses the gateway's /dev/channels fake chain (CHANNEL_MODE=local only). `funder` records
+ * whose channel it is, so it shows on that wallet's dashboard; there is no real deposit.
+ */
+export function devChannelOpener(gatewayUrl: string, fetchImpl: typeof fetch = fetch, opts: { funder?: string } = {}): ChannelOpener {
   return {
     async open(p) {
       if (p.discovery.channelMode !== 'local') throw new Error('devChannelOpener needs a gateway in CHANNEL_MODE=local')
       const res = await fetchImpl(`${normalizeGatewayUrl(gatewayUrl)}/dev/channels`, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ commitmentKey: p.commitmentKey, deposit: p.deposit.toString() }),
+        body: JSON.stringify({ commitmentKey: p.commitmentKey, deposit: p.deposit.toString(), ...(opts.funder ? { funder: opts.funder } : {}) }),
       })
       if (!res.ok) throw new Error(`dev channel open failed: ${res.status} ${await res.text()}`)
       return (await res.json()) as OpenedChannel

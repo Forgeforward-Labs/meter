@@ -5,9 +5,11 @@
  * gateway mounted behind a reverse proxy (`https://example.com/meter`).
  */
 export function normalizeGatewayUrl(input: string): string {
+  const raw = input.trim()
+  if (raw && !/^[a-z][a-z0-9+.-]*:\/\//i.test(raw)) throw new TypeError(`gatewayUrl needs http:// or https://, such as https://${raw.replace(/^\/+/, '')}`)
   let u: URL
   try {
-    u = new URL(input.trim())
+    u = new URL(raw)
   } catch {
     throw new TypeError('gatewayUrl must be an absolute http(s) URL, such as https://meter.example.com')
   }

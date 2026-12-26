@@ -12,6 +12,7 @@ export const ERROR_STATUS = {
   upstream_error: 502,
   model_not_found: 404,
   settlement_failed: 502,
+  unauthorized: 401,
 } as const
 
 export type ErrorCode = keyof typeof ERROR_STATUS

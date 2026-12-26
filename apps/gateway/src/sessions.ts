@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { MeterError, verifyCommitment, type Price, type SessionView } from '@meter/protocol'
+import { MeterError, verifyCommitment, type DayUsage, type DeveloperOverview, type DeveloperSession, type ModelUsage, type Price, type SessionView } from '@meter/protocol'
 import type { ChannelAdapter } from './channel/types'
 import type { Logger } from './logger'
 import type { SessionRow, Store } from './store'
@@ -187,6 +187,89 @@ export class SessionManager {
       // one deploy per session, one close per settled session
       transactions: t.sessions + t.closed,
       latest: latest ?? null,
+    }
+  }
+
+  /**
+   * What one funding account has spent here: its sessions (live figures for open ones),
+   * and usage by model and by day. Signatures and commitment keys are left out.
+   */
+  developer(account: string): Omit<DeveloperOverview, 'network' | 'channelMode'> {
+    const rows = this.d.store.sessionsByFunder(account)
+    const reqs = this.d.store.requestsForSessions(rows.map((r) => r.id))
+    const perSession = new Map<string, { requests: number; prompt: number; completion: number; models: Set<string> }>()
+    const byModel = new Map<string, { requests: number; prompt: number; completion: number; cost: bigint }>()
+    const byDay = new Map<string, { requests: number; tokens: number; cost: bigint }>()
+    for (const r of reqs) {
+      const s = perSession.get(r.session_id) ?? { requests: 0, prompt: 0, completion: 0, models: new Set<string>() }
+      s.requests++
+      s.prompt += r.prompt_tokens
+      s.completion += r.completion_tokens
+      s.models.add(r.model)
+      perSession.set(r.session_id, s)
+      const m = byModel.get(r.model) ?? { requests: 0, prompt: 0, completion: 0, cost: 0n }
+      m.requests++
+      m.prompt += r.prompt_tokens
+      m.completion += r.completion_tokens
+      m.cost += BigInt(r.cost)
+      byModel.set(r.model, m)
+      const day = new Date(r.ended_at).toISOString().slice(0, 10)
+      const dd = byDay.get(day) ?? { requests: 0, tokens: 0, cost: 0n }
+      dd.requests++
+      dd.tokens += r.prompt_tokens + r.completion_tokens
+      dd.cost += BigInt(r.cost)
+      byDay.set(day, dd)
+    }
+
+    let spent = 0n, settled = 0n, refunded = 0n, openRemaining = 0n
+    const sessions: DeveloperSession[] = rows.map((row) => {
+      const rt = this.live.get(row.id)
+      const U = rt?.U ?? BigInt(row.consumed)
+      const D = BigInt(row.deposit)
+      const status = rt?.status ?? row.status
+      const u = perSession.get(row.id)
+      spent += U
+      if (row.paid) settled += BigInt(row.paid)
+      if (row.refunded) refunded += BigInt(row.refunded)
+      if (status !== 'closed') openRemaining += D - U
+      return {
+        sessionId: row.id,
+        channel: row.channel,
+        status,
+        deposit: row.deposit,
+        consumed: U.toString(),
+        signed: (rt?.S ?? BigInt(row.signed)).toString(),
+        paid: row.paid,
+        refunded: row.refunded,
+        closeTx: row.close_tx,
+        createdAt: row.created_at,
+        lastActivityAt: rt?.lastActivity ?? row.last_activity_at,
+        requests: u?.requests ?? 0,
+        promptTokens: u?.prompt ?? 0,
+        completionTokens: u?.completion ?? 0,
+        models: [...(u?.models ?? [])],
+        streaming: (rt?.activeStreams ?? 0) > 0,
+      }
+    })
+    const models: ModelUsage[] = [...byModel].map(([model, m]) => ({ model, requests: m.requests, promptTokens: m.prompt, completionTokens: m.completion, cost: m.cost.toString() }))
+    models.sort((a, b) => (BigInt(b.cost) > BigInt(a.cost) ? 1 : BigInt(b.cost) < BigInt(a.cost) ? -1 : 0))
+    const days: DayUsage[] = [...byDay].sort(([a], [b]) => a.localeCompare(b)).map(([day, x]) => ({ day, requests: x.requests, tokens: x.tokens, cost: x.cost.toString() }))
+    return {
+      account,
+      totals: {
+        sessions: sessions.length,
+        openSessions: sessions.filter((s) => s.status !== 'closed').length,
+        requests: reqs.length,
+        promptTokens: reqs.reduce((n, r) => n + r.prompt_tokens, 0),
+        completionTokens: reqs.reduce((n, r) => n + r.completion_tokens, 0),
+        spent: spent.toString(),
+        settled: settled.toString(),
+        refunded: refunded.toString(),
+        openRemaining: openRemaining.toString(),
+      },
+      sessions,
+      byModel: models,
+      byDay: days,
     }
   }
 

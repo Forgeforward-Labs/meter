@@ -17,8 +17,7 @@ import { randomHex } from './utils'
 import { AGENTS, defaultLanguage, languageReminder, preferredModel, systemPrompt } from './agents'
 import { assertWalletNetwork, connectWallet, disconnectWallet, rememberedWallet, walletError, walletSigner, xlmBalance, type ConnectedWallet } from './wallet'
 
-export { GATEWAY_URL } from './gateway'
-import { GATEWAY_URL } from './gateway'
+import { gatewayUrl, isDefaultGateway, setGatewayUrl } from './gateway'
 const PAYEES: string[] = (import.meta.env.VITE_METER_PAYEES ?? '').split(',').filter(Boolean)
 const STALL_MS = 700
 
@@ -48,6 +47,8 @@ export type LogKind = 'meter' | 'commit' | 'tx' | 'info' | 'warn'
 export interface LogEntry { id: string; at: number; kind: LogKind; text: string; href?: string }
 
 export interface State {
+  /** the gateway this console talks to (normalized) */
+  gatewayUrl: string
   gateway: 'connecting' | 'online' | 'offline'
   discovery: Discovery | null
   mode: 'local' | 'stellar' | null
@@ -96,7 +97,7 @@ function savePrefs(p: Prefs) {
 const agentById = (id: string) => AGENTS.find((a) => a.id === id) ?? AGENTS[0]!
 
 const initial: State = {
-  gateway: 'connecting', discovery: null, mode: null, models: [], model: '', agent: prefs().agent ?? 'assistant', language: prefs().language ?? defaultLanguage(), backend: '', W: 0n, K: 0, priceIn1k: 0n, priceOut1k: 0n,
+  gatewayUrl: gatewayUrl(), gateway: 'connecting', discovery: null, mode: null, models: [], model: '', agent: prefs().agent ?? 'assistant', language: prefs().language ?? defaultLanguage(), backend: '', W: 0n, K: 0, priceIn1k: 0n, priceOut1k: 0n,
   status: 'none', deposit: 0n, U: 0n, S: 0n, promptTokens: 0, completionTokens: 0,
   paying: true, busy: false, messages: [], log: [], txCount: 0,
   wallet: rememberedWallet(), walletBusy: false, funding: rememberedWallet() ? 'wallet' : 'demo',
@@ -136,12 +137,17 @@ class MeterStore {
     this.set({ U: l.U, S: l.S, promptTokens: l.promptTokens, completionTokens: l.completionTokens })
   }
 
+  private connecting = 0
+
   connect = async () => {
-    this.set({ gateway: 'connecting' })
+    const attempt = ++this.connecting
+    const url = gatewayUrl()
+    this.set({ gatewayUrl: url, gateway: 'connecting' })
     try {
-      const res = await fetch(`${GATEWAY_URL}/.well-known/meter`)
+      const res = await fetch(`${url}/.well-known/meter`)
       if (!res.ok) throw new Error(String(res.status))
       const d = (await res.json()) as Discovery
+      if (attempt !== this.connecting) return // switched gateways meanwhile
       const ids = d.models.map((m) => m.id)
       const saved = prefs().model
       const model = saved && ids.includes(saved) ? saved : preferredModel(agentById(this.state.agent), ids, ids[0]!)
@@ -149,16 +155,44 @@ class MeterStore {
       this.selectModel(model)
       void this.refreshBalance()
     } catch {
-      this.set({ gateway: 'offline' })
+      if (attempt === this.connecting) this.set({ gateway: 'offline' })
     }
+  }
+
+  /**
+   * Payees the guard accepts. The default gateway uses VITE_METER_PAYEES; a gateway the
+   * developer typed in is pinned to the payee it announced when the console connected
+   * (shown in the gateway picker), so it can't change between connect and deposit.
+   */
+  private payees(d: Discovery): string[] {
+    return isDefaultGateway(this.state.gatewayUrl) ? PAYEES : [d.payee]
+  }
+
+  /** True while a channel is in flight on the current gateway: switching then would strand it. */
+  get canSwitchGateway(): boolean {
+    const st = this.state.status
+    return st === 'none' || st === 'closed'
+  }
+
+  /**
+   * Point the console at another gateway (`null` = the default). Only between sessions:
+   * a channel is tied to the gateway that registered it.
+   */
+  setGateway = async (url: string | null) => {
+    if (!this.canSwitchGateway) throw new Error('Close the channel before switching gateways')
+    const next = setGatewayUrl(url)
+    this.reset()
+    this.set({ gatewayUrl: next, discovery: null, mode: null, models: [], model: '', backend: '', W: 0n, K: 0, priceIn1k: 0n, priceOut1k: 0n })
+    this.log('info', `Gateway · ${next}`)
+    await this.connect()
   }
 
   reset = () => {
     this.abort?.abort()
     this.client = null
     this.ai = null
-    const { gateway, discovery, mode, models, model, agent, language, backend, W, K, priceIn1k, priceOut1k, paying, wallet, funding } = this.state
-    this.state = { ...initial, gateway, discovery, mode, models, model, agent, language, backend, W, K, priceIn1k, priceOut1k, paying, wallet, funding }
+    const { gatewayUrl, gateway, discovery, mode, models, model, agent, language, backend, W, K, priceIn1k, priceOut1k, paying, wallet, funding } = this.state
+    this.state = { ...initial, gatewayUrl, gateway, discovery, mode, models, model, agent, language, backend, W, K, priceIn1k, priceOut1k, paying, wallet, funding }
     this.listeners.forEach((l) => l())
   }
 
@@ -260,7 +294,7 @@ class MeterStore {
   }
 
   private async makeOpener(d: Discovery): Promise<ChannelOpener> {
-    if (d.channelMode === 'local') return devChannelOpener(GATEWAY_URL)
+    if (d.channelMode === 'local') return devChannelOpener(this.state.gatewayUrl, fetch, this.state.wallet ? { funder: this.state.wallet.address } : {})
     if (this.state.funding === 'wallet' && this.state.wallet) return this.walletOpener(d, this.state.wallet)
     const wallet = Keypair.random()
     this.set({ opening: 'Funding a throwaway testnet wallet…', funder: wallet.publicKey() })
@@ -279,10 +313,10 @@ class MeterStore {
     try {
       const opener = await this.makeOpener(d)
       const client = new MeterClient({
-        gatewayUrl: GATEWAY_URL,
+        gatewayUrl: this.state.gatewayUrl,
         opener,
         // allow every model the gateway listed at open time; any later price rise is refused
-        guard: { budget: deposit, maxPriceOut1k: maxOf(d.models.map((m) => BigInt(m.priceOut1k))), maxPriceIn1k: maxOf(d.models.map((m) => BigInt(m.priceIn1k))), payees: PAYEES },
+        guard: { budget: deposit, maxPriceOut1k: maxOf(d.models.map((m) => BigInt(m.priceOut1k))), maxPriceIn1k: maxOf(d.models.map((m) => BigInt(m.priceIn1k))), payees: this.payees(d) },
         onMeter: (ev) => {
           this.log('meter', `meter${ev.final ? ' · final' : ''} · ${ev.tokens.completion} tokens · U = ${ev.u}`)
           this.sync()

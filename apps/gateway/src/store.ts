@@ -84,6 +84,7 @@ CREATE TABLE IF NOT EXISTS prices (
 );
 CREATE INDEX IF NOT EXISTS commitments_session ON commitments(session_id);
 CREATE INDEX IF NOT EXISTS requests_session ON requests(session_id);
+CREATE INDEX IF NOT EXISTS sessions_funder ON sessions(funder);
 `
 
 /** SQLite store. Amounts are decimal strings; callers handle them as bigint. */
@@ -176,6 +177,20 @@ export class Store {
 
   sessionTokens(sessionId: string): number {
     return (this.db.prepare('SELECT COALESCE(SUM(prompt_tokens + completion_tokens), 0) AS n FROM requests WHERE session_id = ?').get(sessionId) as { n: number }).n
+  }
+
+  /** Sessions funded by one account, most recent first. */
+  sessionsByFunder(funder: string, limit = 200): SessionRow[] {
+    return this.db.prepare('SELECT * FROM sessions WHERE funder = ? ORDER BY created_at DESC LIMIT ?').all(funder, limit) as SessionRow[]
+  }
+
+  /** Every request made in the given sessions. */
+  requestsForSessions(ids: string[]): Pick<RequestRow, 'session_id' | 'model' | 'prompt_tokens' | 'completion_tokens' | 'cost' | 'ended_at'>[] {
+    if (!ids.length) return []
+    const marks = ids.map(() => '?').join(',')
+    return this.db
+      .prepare(`SELECT session_id, model, prompt_tokens, completion_tokens, cost, ended_at FROM requests WHERE session_id IN (${marks}) ORDER BY ended_at`)
+      .all(...ids) as Pick<RequestRow, 'session_id' | 'model' | 'prompt_tokens' | 'completion_tokens' | 'cost' | 'ended_at'>[]
   }
 
   countRequests(sessionId: string): number {

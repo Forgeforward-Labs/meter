@@ -14,6 +14,8 @@ export const ConfigSchema = z.object({
   CHANNEL_MODE: z.enum(['local', 'stellar']).default('local'),
   GATEWAY_PUBLIC_KEY: Opt,
   GATEWAY_SECRET_KEY: Opt,
+  /** keeps dashboard sign-ins valid across restarts; random per process when unset */
+  AUTH_SECRET: Opt,
   TOKEN_CONTRACT: z.string().default(XLM_SAC_TESTNET),
   CHANNEL_WASM_HASH: Opt,
   WINDOW_TOKENS: Int(256),

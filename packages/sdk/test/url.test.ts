@@ -15,7 +15,7 @@ describe('gateway URL', () => {
   })
 
   it('rejects addresses that are not a gateway URL', () => {
-    expect(() => normalizeGatewayUrl('localhost:8787')).toThrow(TypeError)
+    expect(() => normalizeGatewayUrl('localhost:8787')).toThrow(/needs http:\/\/ or https:\/\//)
     expect(() => normalizeGatewayUrl('meter.example.com')).toThrow(TypeError)
     expect(() => normalizeGatewayUrl('ftp://meter.example.com')).toThrow(/http or https/)
     expect(() => normalizeGatewayUrl('https://meter.example.com/?key=1')).toThrow(/query/)

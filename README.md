@@ -21,6 +21,7 @@ const ai = new OpenAI({ baseURL: meter.baseURL, apiKey: 'x', fetch: meter.fetch 
 | Channel: Stellar testnet deploy, verify, close | done, verified on testnet (`pnpm e2e:testnet`) |
 | Web console on the SDK: chat, live meter, channel panel, stop-paying toggle, explorer links | done; tested in local mode and on testnet from the browser |
 | Browser wallets (Freighter/Varial, xBull, Albedo, LOBSTR, Hana, Rabet) fund the channel and get the refund | done; verified on testnet with a real browser wallet |
+| Developer dashboard (`#dashboard`): wallet sign-in (SEP-10), balance, spend per day and per model, channels, close and refund, CSV | done; tested with a local gateway, sign-in endpoints checked on testnet |
 | `pnpm demo` one-command testnet demo | done |
 | Headless agent (`pnpm demo:agent`) on local or Stellar channels | done, verified on testnet |
 
@@ -61,9 +62,20 @@ pnpm demo:agent    # 3 paid completions, close, prints hashes and totals (local 
 pnpm dev           # gateway + web console at http://localhost:5173/#console
 ```
 
-The console reads the gateway's `/.well-known/meter`. Against a local gateway it uses the fake chain. Against a `CHANNEL_MODE=stellar` gateway, the deposit comes from a connected browser wallet or, without one, a throwaway testnet wallet funded by Friendbot, so no secret key is ever configured in the web app. The wallet signs one transaction, the channel deploy, which also makes its address the refund target. Per-token commitments are signed by a separate key generated in the tab (the contract takes a commitment key apart from the funder), so streaming never triggers a wallet popup and the wallet key never signs anything else. The wallet kit is loaded only when you click Connect wallet. Point it at another gateway with `VITE_METER_URL`. The landing page reads `GET /v1/stats` (session, token and transaction totals plus the latest session, with no keys or addresses), so its live-session card and transaction comparison show this gateway's real numbers, and fall back to a labelled example when the gateway is unreachable or has metered nothing yet. To make the credit window easy to hit in a demo, start the gateway with `WINDOW_TOKENS=40 METER_INTERVAL=8`.
+The console reads the gateway's `/.well-known/meter`. Against a local gateway it uses the fake chain. Against a `CHANNEL_MODE=stellar` gateway, the deposit comes from a connected browser wallet or, without one, a throwaway testnet wallet funded by Friendbot, so no secret key is ever configured in the web app. The wallet signs one transaction, the channel deploy, which also makes its address the refund target. Per-token commitments are signed by a separate key generated in the tab (the contract takes a commitment key apart from the funder), so streaming never triggers a wallet popup. Apart from that deploy, the wallet signs only the dashboard's sign-in challenge, a transaction that is never submitted. The wallet kit is loaded only when you click Connect wallet. Point it at another gateway with `VITE_METER_URL`. The landing page reads `GET /v1/stats` (session, token and transaction totals plus the latest session, with no keys or addresses), so its live-session card and transaction comparison show this gateway's real numbers, and fall back to a labelled example when the gateway is unreachable or has metered nothing yet. To make the credit window easy to hit in a demo, start the gateway with `WINDOW_TOKENS=40 METER_INTERVAL=8`.
 
 Configuration is in `.env.example`.
+
+### Developer dashboard
+
+`http://localhost:5173/#dashboard` shows what one wallet has spent on the selected gateway. Connect the wallet that funds your channels and sign in: the gateway sends a [SEP-10](https://github.com/stellar/stellar-protocol/blob/master/ecosystem/sep-0010.md) challenge, a transaction the wallet signs but nobody submits, so it moves nothing. The gateway checks the signature and returns a bearer token that lasts an hour (kept in that tab). The dashboard then shows:
+
+- the wallet's XLM balance (with a Friendbot button on testnet) and the deposit still unspent in its open channels;
+- total spend and tokens, spend per day for the last 14 days, and spend per model;
+- every channel the wallet funded on this gateway, with live figures for open ones, explorer links, and **Close** to settle an open channel now: the gateway is paid what was signed and the rest goes back to the wallet;
+- a CSV export of the same, with exact amounts.
+
+The API behind it, for your own tools: `GET /v1/auth?account=G…` returns the challenge, `POST /v1/auth {transaction}` exchanges the signed challenge for `{token, account, expiresAt}`, and with `Authorization: Bearer <token>`, `GET /v1/me` returns the overview and `POST /v1/me/sessions/:id/close` settles one of the account's sessions (anyone else's looks like a missing one). Types are in `@meter/protocol` (`DeveloperOverview`). Sessions are matched by the channel's funder, so channels funded by the console's throwaway demo wallet don't show up; on a local gateway, the console records a connected wallet as the funder. Tokens are signed with `AUTH_SECRET` if set, otherwise with a random key that resets on restart.
 
 ### Point the SDK at your own gateway
 
@@ -75,7 +87,7 @@ new MeterClient({ gatewayUrl: 'https://meter.example.com/v1/', opener, guard }) 
 new MeterClient({ gatewayUrl: 'https://example.com/meter', opener, guard })        // behind a reverse proxy, under a path prefix
 ```
 
-Use `meter.baseURL` (the gateway plus `/v1`) as the OpenAI SDK's `baseURL`. The address must be an absolute `http` or `https` URL with no query string; anything else throws a `TypeError` when the client is created. Only chat completions sent to that gateway are metered and paid for: requests that `meter.fetch` sends anywhere else go out unchanged, without the session header and without signing anything. Keep `guard.payees` set to your gateway's payee account (from its `/.well-known/meter`), so the client refuses to pay a gateway it doesn't expect. The headless agent reads the address from `METER_URL` (`METER_URL=https://meter.example.com pnpm demo:agent`), and the web console from `VITE_METER_URL`.
+Use `meter.baseURL` (the gateway plus `/v1`) as the OpenAI SDK's `baseURL`. The address must be an absolute `http` or `https` URL with no query string; anything else throws a `TypeError` when the client is created. Only chat completions sent to that gateway are metered and paid for: requests that `meter.fetch` sends anywhere else go out unchanged, without the session header and without signing anything. Keep `guard.payees` set to your gateway's payee account (from its `/.well-known/meter`), so the client refuses to pay a gateway it doesn't expect. The headless agent reads the address from `METER_URL` (`METER_URL=https://meter.example.com pnpm demo:agent`). The web console starts on `VITE_METER_URL`; click the gateway badge at the top of the console to switch to another one (allowed only when no channel is open, since a channel belongs to the gateway that registered it). The choice is remembered in that browser, and **Use default** goes back. A gateway you type in is pinned to the payee it announces when the console connects, which the picker shows, and it must allow the console's origin in `CORS_ORIGIN`.
 
 ### Real models: Ollama, OpenRouter and Claude (optional)
 
@@ -108,5 +120,6 @@ In the console, pick an **agent** (Assistant, Coder, Tutor, Stellar guide: each 
 - `CHANNEL_MODE=local` simulates the channel contract in-process. It enforces the same close rules but nothing goes on-chain.
 - The one-way-channel contract is experimental and unaudited; the Stellar channel spec is a draft. Testnet only.
 - Non-streaming requests stop at the credit window, because the client cannot sign mid-response.
+- A channel closed with nothing signed sends no close transaction, so its deposit stays in the contract until the funder reclaims it through the contract's refund path. The dashboard marks these "nothing signed" but can't reclaim them yet.
 
 See [docs/protocol.md](docs/protocol.md) for the protocol and which test proves each guarantee.

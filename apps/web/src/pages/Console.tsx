@@ -1,15 +1,16 @@
 import { useEffect, useRef, useState } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
-import { ArrowLeft, ArrowUp, ChevronDown, ExternalLink, Loader2, LogOut, RotateCcw, Wallet } from 'lucide-react'
+import { ArrowLeft, ArrowUp, ChevronDown, ExternalLink, LayoutDashboard, Loader2, LogOut, RotateCcw, Server, Wallet } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Switch } from '@/components/ui/switch'
 import { Logo } from '@/sections/Nav'
 import { Markdown } from '@/components/Markdown'
-import { GATEWAY_URL, explorerUrl, meter, providerOf, useMeter, type Message, type LogKind } from '@/lib/meterStore'
+import { explorerUrl, meter, providerOf, useMeter, type Message, type LogKind } from '@/lib/meterStore'
 import { cn, fmtUnits, short } from '@/lib/utils'
 import { AGENTS, LANGUAGES } from '@/lib/agents'
+import { DEFAULT_GATEWAY_URL, isDefaultGateway } from '@/lib/gateway'
 
 const ease = [0.16, 1, 0.3, 1] as const
 
@@ -415,7 +416,9 @@ function Chat() {
               </p>
               <p className="mx-auto mt-3 max-w-sm text-sm text-muted-foreground">
                 {s.gateway === 'offline'
-                  ? <>Start it with <code className="font-mono text-foreground">pnpm gateway</code>, then <button className="underline underline-offset-4 hover:text-foreground" onClick={() => void meter.connect()}>retry</button>. Looking for {GATEWAY_URL}.</>
+                  ? isDefaultGateway(s.gatewayUrl)
+                    ? <>Start it with <code className="font-mono text-foreground">pnpm gateway</code>, then <button className="underline underline-offset-4 hover:text-foreground" onClick={() => void meter.connect()}>retry</button>. Looking for {s.gatewayUrl}.</>
+                    : <>No answer from {s.gatewayUrl}. Check it is running and its <code className="font-mono text-foreground">CORS_ORIGIN</code> allows this page, then <button className="underline underline-offset-4 hover:text-foreground" onClick={() => void meter.connect()}>retry</button>, or switch gateway at the top.</>
                   : s.status === 'open'
                     ? `Every ${s.K} tokens the gateway reports cost and your client signs for what it received.`
                     : 'Pick a deposit in the Channel panel. It is the first of only two transactions.'}
@@ -462,6 +465,108 @@ function Chat() {
   )
 }
 
+const hostOf = (url: string) => url.replace(/^https?:\/\//, '')
+
+/** The gateway this console uses: shows its status, and lets a developer point it at their own. */
+function GatewayPicker() {
+  const s = useMeter()
+  const [open, setOpen] = useState(false)
+  const [draft, setDraft] = useState(s.gatewayUrl)
+  const [error, setError] = useState<string | null>(null)
+  const [saving, setSaving] = useState(false)
+  const root = useRef<HTMLDivElement>(null)
+  const locked = s.status !== 'none' && s.status !== 'closed'
+  const custom = !isDefaultGateway(s.gatewayUrl)
+  const tone = s.gateway === 'online' ? 'bg-signed' : s.gateway === 'offline' ? 'bg-danger' : 'bg-muted-foreground'
+
+  useEffect(() => {
+    if (!open) return
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') setOpen(false) }
+    const onClick = (e: MouseEvent) => { if (!root.current?.contains(e.target as Node)) setOpen(false) }
+    window.addEventListener('keydown', onKey)
+    window.addEventListener('mousedown', onClick)
+    return () => { window.removeEventListener('keydown', onKey); window.removeEventListener('mousedown', onClick) }
+  }, [open])
+
+  const go = async (url: string | null) => {
+    setError(null)
+    setSaving(true)
+    try {
+      await meter.setGateway(url)
+      setDraft(meter.get().gatewayUrl)
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e))
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  return (
+    <div ref={root} className="relative">
+      <button
+        type="button"
+        onClick={() => { if (!open) { setDraft(s.gatewayUrl); setError(null) } setOpen(!open) }}
+        aria-expanded={open}
+        aria-haspopup="dialog"
+        title={`Gateway ${s.gatewayUrl} · ${s.gateway}`}
+        className="inline-flex max-w-[52vw] items-center gap-1.5 rounded-full border border-border bg-muted px-2.5 py-0.5 font-mono text-[11px] tracking-wide text-muted-foreground transition-colors hover:border-primary/50 hover:text-foreground sm:max-w-[300px]"
+      >
+        <span className={cn('size-1.5 shrink-0 rounded-full', tone, s.gateway === 'connecting' && 'animate-pulse')} />
+        <span className="truncate">{custom ? hostOf(s.gatewayUrl) : `gateway ${s.gateway}`}</span>
+        <ChevronDown className="size-3 shrink-0" />
+      </button>
+      <AnimatePresence>
+        {open && (
+          <motion.div
+            role="dialog"
+            aria-label="Gateway"
+            initial={{ opacity: 0, y: -4 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -4 }} transition={{ duration: 0.18, ease }}
+            className="absolute right-0 top-full z-50 mt-2 w-[min(92vw,360px)] space-y-3 rounded-xl border border-border bg-card p-4 shadow-2xl"
+          >
+            <form onSubmit={(e) => { e.preventDefault(); void go(draft) }} className="space-y-2">
+              <label className="block text-sm">
+                <span className="flex items-center gap-2"><Server className="size-3.5 text-muted-foreground" /> Gateway URL</span>
+                <input
+                  value={draft}
+                  onChange={(e) => setDraft(e.target.value)}
+                  disabled={locked || saving}
+                  spellCheck={false}
+                  autoFocus
+                  placeholder="https://meter.example.com"
+                  aria-invalid={!!error}
+                  className="mt-1.5 w-full rounded-md border border-input bg-background px-3 py-2 font-mono text-[13px] outline-none transition-[border-color,box-shadow] focus:border-primary focus:ring-2 focus:ring-ring/30 disabled:cursor-not-allowed disabled:opacity-60"
+                />
+              </label>
+              {error && <p className="font-mono text-[10px] text-danger">{error}</p>}
+              <div className="flex gap-2">
+                <Button type="submit" size="sm" className="flex-1" disabled={locked || saving || !draft.trim()}>
+                  {saving ? <><Loader2 className="animate-spin" /> Connecting…</> : draft.trim() && draft.trim() !== s.gatewayUrl ? 'Switch' : 'Reconnect'}
+                </Button>
+                {custom && (
+                  <Button type="button" size="sm" variant="outline" disabled={locked || saving} onClick={() => void go(null)}>Use default</Button>
+                )}
+              </div>
+            </form>
+            <div className="space-y-1 border-t border-border pt-3 font-mono text-[10px] text-muted-foreground">
+              <p>
+                <span className={cn('mr-1.5 inline-block size-1.5 rounded-full', tone)} />
+                {s.gateway}
+                {s.discovery && <> · {s.discovery.network} · {s.discovery.channelMode} channels · {s.models.length} model{s.models.length === 1 ? '' : 's'}</>}
+              </p>
+              {s.discovery && (
+                <p className="break-all">payee {s.discovery.payee}{custom && ' · the only account this console will pay on this gateway'}</p>
+              )}
+              {locked
+                ? <p className="text-primary">Close the channel before switching: it is tied to this gateway.</p>
+                : <p>Any Meter gateway, with or without <code>/v1</code>. It must allow this page in <code>CORS_ORIGIN</code>. Remembered in this browser; default {hostOf(DEFAULT_GATEWAY_URL)}.</p>}
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+    </div>
+  )
+}
+
 export default function Console() {
   const s = useMeter()
   useEffect(() => { window.scrollTo(0, 0); void meter.connect() }, [])
@@ -476,9 +581,10 @@ export default function Console() {
           <span className="hidden font-mono text-xs text-muted-foreground sm:inline">/ console</span>
         </div>
         <div className="flex items-center gap-2">
-          <Badge variant={s.gateway === 'online' ? 'signed' : s.gateway === 'offline' ? 'danger' : 'default'}>
-            gateway {s.gateway}
-          </Badge>
+          <a href="#dashboard" className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 font-mono text-[11px] text-muted-foreground transition-colors hover:bg-muted hover:text-foreground" title="Developer dashboard">
+            <LayoutDashboard className="size-3.5" /><span className="hidden sm:inline">dashboard</span>
+          </a>
+          <GatewayPicker />
           {s.mode && <Badge variant="primary">{s.mode === 'stellar' ? 'stellar testnet' : 'local chain'}</Badge>}
         </div>
       </header>

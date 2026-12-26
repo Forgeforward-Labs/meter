@@ -6,6 +6,7 @@ import {
   METER_EVENT,
   METER_SESSION_HEADER,
   MeterError,
+  NETWORK_PASSPHRASE,
   OpenSessionRequest,
   windowFor,
   type Discovery,
@@ -18,6 +19,7 @@ import { LocalChannelAdapter } from './channel/local'
 import type { Logger } from './logger'
 import { metered, prepare, type MeterSettings } from './meter'
 import { SessionManager } from './sessions'
+import { WalletAuth } from './auth'
 import type { Store } from './store'
 
 export interface AppDeps {
@@ -96,6 +98,11 @@ export function createApp(d: AppDeps) {
     models: d.models,
   })
   const allowOpen = limiter(cfg.SESSION_OPEN_PER_MIN)
+  const allowAuth = limiter(30)
+  const auth = new WalletAuth({ networkPassphrase: NETWORK_PASSPHRASE[cfg.NETWORK], ...(cfg.AUTH_SECRET ? { secret: cfg.AUTH_SECRET } : {}) })
+  /** SEP-10 home and web-auth domain: the host the client reached, the same for challenge and answer. */
+  const authDomain = (c: Context) => new URL(c.req.url).host
+  const clientIp = (c: Context) => c.req.header('x-forwarded-for')?.split(',')[0]?.trim() ?? 'local'
   const app = new Hono()
   // No allowHeaders list: Hono reflects the requested headers, so SDKs that add their own (OpenAI's x-stainless-*) work from browsers.
   app.use('*', cors({ origin: cfg.CORS_ORIGIN, exposeHeaders: ['x-meter-consumed', 'x-meter-signed'] }))
@@ -132,8 +139,7 @@ export function createApp(d: AppDeps) {
 
   app.post('/v1/sessions', async (c) => {
     try {
-      const ip = c.req.header('x-forwarded-for')?.split(',')[0]?.trim() ?? 'local'
-      if (!allowOpen(ip)) throw new MeterError('rate_limited', 'too many session opens')
+      if (!allowOpen(clientIp(c))) throw new MeterError('rate_limited', 'too many session opens')
       const req = await body(c, OpenSessionRequest)
       const rt = await mgr.open(req.channel, req.commitmentKey)
       const v = mgr.view(rt)
@@ -166,6 +172,48 @@ export function createApp(d: AppDeps) {
     try {
       const rt = mgr.get(c.req.param('id'))
       const r = await mgr.close(rt)
+      return c.json({ txHash: r.txHash, paid: r.paid.toString(), refunded: r.refunded.toString() })
+    } catch (e) {
+      return fail(c, e, log)
+    }
+  })
+
+  // Developer dashboard: sign in with the funding wallet, then read what it spent and close its channels.
+  app.get('/v1/auth', (c) => {
+    try {
+      if (!allowAuth(clientIp(c))) throw new MeterError('rate_limited', 'too many sign-in attempts')
+      return c.json(auth.challenge(c.req.query('account') ?? '', authDomain(c)))
+    } catch (e) {
+      return fail(c, e, log)
+    }
+  })
+
+  app.post('/v1/auth', async (c) => {
+    try {
+      if (!allowAuth(clientIp(c))) throw new MeterError('rate_limited', 'too many sign-in attempts')
+      const req = await body(c, z.object({ transaction: z.string().min(1).max(10_000) }))
+      return c.json(auth.exchange(req.transaction, authDomain(c)))
+    } catch (e) {
+      return fail(c, e, log)
+    }
+  })
+
+  app.get('/v1/me', (c) => {
+    try {
+      const account = auth.account(c.req.header('authorization'))
+      return c.json({ ...mgr.developer(account), network: cfg.NETWORK, channelMode: d.channels.mode })
+    } catch (e) {
+      return fail(c, e, log)
+    }
+  })
+
+  app.post('/v1/me/sessions/:id/close', async (c) => {
+    try {
+      const account = auth.account(c.req.header('authorization'))
+      const row = d.store.getSession(c.req.param('id'))
+      // Someone else's session looks the same as a missing one.
+      if (!row || row.funder !== account) throw new MeterError('session_not_found', 'unknown session')
+      const r = await mgr.close(mgr.get(row.id))
       return c.json({ txHash: r.txHash, paid: r.paid.toString(), refunded: r.refunded.toString() })
     } catch (e) {
       return fail(c, e, log)
