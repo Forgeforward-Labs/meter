@@ -1,0 +1,27 @@
+# The gateway and Ollama together, for a local check of the hosted setup or any VM:
+#   docker compose up --build        then http://localhost:8787/.well-known/meter
+# Reads the gateway's settings and testnet keys from .env (run `pnpm demo` or `pnpm testnet:setup` first).
+services:
+  ollama:
+    build:
+      context: deploy/ollama
+      args:
+        MODELS: qwen2.5:0.5b
+    restart: unless-stopped
+
+  gateway:
+    build: .
+    depends_on: [ollama]
+    env_file: .env
+    environment:
+      PORT: "8787"
+      DB_PATH: /data/meter.db
+      OLLAMA_BASE_URL: http://ollama:11434/v1
+      OLLAMA_MODELS: qwen2.5:0.5b
+      TRUST_PROXY: "false"
+    ports: ["8787:8787"]
+    volumes: [meter-data:/data]
+    restart: unless-stopped
+
+volumes:
+  meter-data:

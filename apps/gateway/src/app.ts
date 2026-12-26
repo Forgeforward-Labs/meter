@@ -117,7 +117,7 @@ export function createApp(d: AppDeps) {
   }
   const app = new Hono()
   // No allowHeaders list: Hono reflects the requested headers, so SDKs that add their own (OpenAI's x-stainless-*) work from browsers.
-  app.use('*', cors({ origin: cfg.CORS_ORIGIN, exposeHeaders: ['x-meter-consumed', 'x-meter-signed'] }))
+  app.use('*', cors({ origin: cfg.CORS_ORIGIN, exposeHeaders: ['x-meter-consumed', 'x-meter-signed', 'retry-after'] }))
 
   const backends: Backends = { ...d.backends, default: d.backend }
   const modelBackend = (m: ModelConfig | undefined) => backendFor(backends, m)

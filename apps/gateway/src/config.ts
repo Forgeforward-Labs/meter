@@ -68,8 +68,11 @@ export const ConfigSchema = z.object({
    */
   TRUST_PROXY: z.enum(['true', 'false', '1', '0', '']).default('false').transform((v) => v === 'true' || v === '1'),
   LOG_LEVEL: z.string().default('info'),
-  /** allow CORS from the web demo */
-  CORS_ORIGIN: z.string().default('*'),
+  /** origins allowed to call the gateway from a browser: `*`, or a comma-separated list (e.g. the hosted web app) */
+  CORS_ORIGIN: z.string().default('*').transform((s) => {
+    const list = s.split(',').map((o) => o.trim().replace(/\/$/, '')).filter(Boolean)
+    return list.length === 0 || list.includes('*') ? '*' : list
+  }),
 })
 
 export type Config = z.infer<typeof ConfigSchema>

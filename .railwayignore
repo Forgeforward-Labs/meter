@@ -1,0 +1,12 @@
+# Never upload secrets, local databases or installed packages.
+.env
+.env.*
+!.env.example
+**/node_modules
+**/dist
+data
+*.db
+*.db-*
+.claude
+coverage
+contracts/**/target

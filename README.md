@@ -91,6 +91,10 @@ A run from Dec 23, 2026 (3 completions, 4395 base units consumed and paid, 1.999
 | Deploy with deposit | [d95ed3d6…](https://stellar.expert/explorer/testnet/tx/d95ed3d63a69b675fea3dbcb5bdd9e9a25bc401c2c0afa0466c6a1bf7e8dafd2) |
 | Close and refund | [ae62795c…](https://stellar.expert/explorer/testnet/tx/ae62795c07ba285369229e849e10073a0f74de05d29973483be885178ab92496) |
 
+## Host it
+
+The gateway and Ollama ship as Docker images (`Dockerfile`, `deploy/ollama/Dockerfile`, `docker-compose.yml` to try them together) and the web app deploys to Vercel with `vercel.json`. Railway, Fly and plain-VM steps, with every variable to set, are in [docs/deploy.md](docs/deploy.md).
+
 ## Run it locally
 
 ```bash

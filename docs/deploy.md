@@ -1,0 +1,68 @@
+# Hosting Meter
+
+Three services: the **gateway** (Node, SQLite on a persistent disk), **Ollama** (a small model on CPU, reachable only by the gateway) and the **web app** (static, on Vercel). Everything stays on Stellar testnet.
+
+| Service | Built from | Public | Persistent disk |
+|---|---|---|---|
+| gateway | `Dockerfile` (repo root) | yes, HTTPS | `/data` (the SQLite file with every signed commitment) |
+| ollama | `deploy/ollama/Dockerfile` (model built into the image) | no | not needed |
+| web | `vercel.json` (repo root) | yes | no |
+
+Run **one** gateway instance. Sessions live in its SQLite file and in memory, so two replicas would each see half the sessions.
+
+## Try it locally first
+
+```bash
+docker compose up --build      # gateway on http://localhost:8787, Ollama beside it
+```
+
+It reads `.env` for the keys (`pnpm demo` or `pnpm testnet:setup` makes them) and builds the model into the Ollama image the first time (a few minutes).
+
+## Gateway and Ollama on Railway
+
+1. Create a project and a `gateway` service, then deploy this folder: `railway up --service gateway` from the repo root. It builds the root `Dockerfile`; `railway.json` sets the health check to `/healthz` and one replica. `.railwayignore` keeps `.env`, databases and `node_modules` out of the upload.
+2. Add a **volume** to the gateway service, mounted at `/data` (`railway volume add --service gateway --mount-path /data`).
+3. Add an `ollama` service and deploy only its folder: `railway up deploy/ollama --path-as-root --service ollama`. Its own `railway.json` builds `deploy/ollama/Dockerfile` with a health check on `/`. Set `OLLAMA_HOST=[::]:11434` on it (Railway's private network uses IPv6) and give it no public domain.
+4. Give the gateway a public domain (Settings → Networking), then set its variables (Raw Editor, so values never sit in your shell history):
+
+| Variable | Value |
+|---|---|
+| `NETWORK` | `stellar:testnet` |
+| `CHANNEL_MODE` | `stellar` |
+| `GATEWAY_PUBLIC_KEY`, `GATEWAY_SECRET_KEY`, `CHANNEL_WASM_HASH` | from your `.env` |
+| `ADMIN_TOKEN` | a new long random string, not the local one (`openssl rand -base64 32`) |
+| `AUTH_SECRET` | another long random string, so dashboard sign-ins survive restarts |
+| `CORS_ORIGIN` | the web app's address, e.g. `https://meter-xyz.vercel.app` (comma-separate several) |
+| `OLLAMA_BASE_URL` | `http://<ollama service name>.railway.internal:11434/v1` |
+| `OLLAMA_MODELS` | `qwen2.5:0.5b` |
+| `OPENROUTER_API_KEY` | optional; set a spend limit on the key first |
+| `CHAT_MAX_ACTIVE` | `8` is plenty for a CPU model |
+
+The Dockerfile already sets `PORT=8787`, `DB_PATH=/data/meter.db` and `TRUST_PROXY=true` (Railway's proxy adds the client address to `X-Forwarded-For`).
+
+Check it: `https://<gateway>/.well-known/meter` should list `channelMode: "stellar"` and the models.
+
+### Fly.io or a VM instead
+
+- **Fly:** `fly launch --no-deploy` from the repo root (it picks up the `Dockerfile`), `fly volumes create meter_data --size 1`, mount it at `/data` in `fly.toml`, keep one machine, and run Ollama as a second app reached over `<app>.internal`. Set the variables above with `fly secrets set`.
+- **Any VM with Docker:** `docker compose up -d --build` behind a TLS proxy (Caddy, nginx). Set `TRUST_PROXY=true` there only if the proxy sets `X-Forwarded-For`.
+
+## Web app on Vercel
+
+From the repo root, `vercel` (or import the repo in the dashboard). `vercel.json` installs the workspace, builds `@meter/web` and serves `apps/web/dist`. Set, for Production:
+
+| Variable | Value |
+|---|---|
+| `VITE_METER_URL` | `https://<gateway domain>` |
+| `VITE_METER_PAYEES` | the gateway's `GATEWAY_PUBLIC_KEY`, so the console refuses to pay anyone else |
+
+These are build-time values: redeploy after changing them. Routes are hash-based (`#console`, `#dashboard`, `#operator`), so no rewrites are needed.
+
+Then add the Vercel address to the gateway's `CORS_ORIGIN`.
+
+## Before you share the link
+
+- The gateway account needs a little XLM for close fees; it is paid back in every settlement.
+- Leave the dishonest switch off; flip it from the operator dashboard during the demo.
+- Chat is rate limited per IP, per session and in total (`.env.example`); the defaults suit a demo.
+- Testnet only. The contract is unaudited.
