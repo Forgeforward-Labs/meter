@@ -22,6 +22,8 @@ export interface GatewayStats {
   } | null
   /** credit window W in base units, from discovery */
   window: string
+  /** tokens between signed commitments, from discovery */
+  meterInterval: number
 }
 
 /** Polls the gateway; null while it is unreachable, so callers can fall back to an example. */
@@ -32,14 +34,17 @@ export function useGatewayStats(intervalMs = 2000): GatewayStats | null {
   useEffect(() => {
     const setStats = (stats: GatewayStats | null) => setEntry({ url, stats })
     let stop = false
-    let windowUnits: string | null = null
+    let discovery: Pick<GatewayStats, 'window' | 'meterInterval'> | null = null
     const tick = async () => {
       try {
-        if (!windowUnits) windowUnits = ((await (await fetch(`${url}/.well-known/meter`)).json()) as { window: string }).window
+        if (!discovery) {
+          const d = (await (await fetch(`${url}/.well-known/meter`)).json()) as Pick<GatewayStats, 'window' | 'meterInterval'>
+          discovery = { window: d.window, meterInterval: d.meterInterval }
+        }
         const res = await fetch(`${url}/v1/stats`)
         if (!res.ok) throw new Error(String(res.status))
-        const s = (await res.json()) as Omit<GatewayStats, 'window'>
-        if (!stop) setStats({ ...s, window: windowUnits })
+        const s = (await res.json()) as Omit<GatewayStats, 'window' | 'meterInterval'>
+        if (!stop) setStats({ ...s, ...discovery })
       } catch {
         if (!stop) setStats(null)
       }

@@ -23,9 +23,9 @@ export function DropIn() {
   const reduced = useReducedMotion()
   return (
     <section id="dropin" className="border-t border-border">
-      <div className="mx-auto grid max-w-6xl gap-12 px-5 py-32 sm:px-8 sm:py-40 lg:grid-cols-[0.85fr_1.15fr] lg:items-center">
+      <div className="mx-auto grid max-w-6xl gap-12 px-5 py-24 sm:px-8 sm:py-28 lg:grid-cols-[0.85fr_1.15fr] lg:items-center">
         <Reveal>
-          <p className="font-mono text-xs uppercase tracking-[0.16em] text-primary">Drop-in</p>
+          <p className="text-sm text-muted-foreground">Drop-in</p>
           <h2 className="mt-5 font-display text-[clamp(2rem,4.2vw,3.4rem)] font-semibold leading-[1.02] tracking-[-0.03em]">
             Four lines.<br />No API key.
           </h2>
@@ -35,7 +35,7 @@ export function DropIn() {
           </p>
         </Reveal>
 
-        <Reveal delay={0.1}>
+        <Reveal delay={0.1} className="min-w-0">
           <div className="overflow-hidden rounded-2xl border border-border bg-[#0b0c10]">
             <div className="flex items-center gap-2 border-b border-border px-4 py-3">
               <span className="size-2.5 rounded-full bg-muted" /><span className="size-2.5 rounded-full bg-muted" /><span className="size-2.5 rounded-full bg-muted" />

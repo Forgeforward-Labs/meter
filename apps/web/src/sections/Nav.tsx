@@ -30,7 +30,7 @@ export function Nav() {
     >
       <div
         className={cn(
-          'mx-auto mt-3 flex max-w-6xl items-center justify-between rounded-full px-4 py-2 transition-[background-color,border-color,backdrop-filter] duration-300 sm:px-5',
+          'mx-auto mt-3 flex max-w-6xl items-center justify-between rounded-[18px] px-4 py-2 transition-[background-color,border-color,backdrop-filter] duration-300 sm:px-5',
           scrolled ? 'border border-border bg-background/70 backdrop-blur-xl' : 'border border-transparent',
         )}
       >
@@ -44,7 +44,7 @@ export function Nav() {
             ['#dashboard', 'Dashboard'],
             ['#operator', 'Operator'],
           ].map(([href, label]) => (
-            <a key={href} href={href} className="rounded-full px-3 py-1.5 text-muted-foreground transition-colors hover:text-foreground">
+            <a key={href} href={href} className="rounded-lg px-3 py-1.5 text-muted-foreground transition-colors hover:text-foreground">
               {label}
             </a>
           ))}

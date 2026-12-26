@@ -11,18 +11,18 @@ export function Problem() {
   const meter = real ? real.transactions : 2
   const simulated = real?.channelMode === 'local' ? ' (simulated chain)' : ''
   return (
-    <section className="relative mx-auto max-w-6xl px-5 py-32 sm:px-8 sm:py-40">
+    <section className="relative mx-auto max-w-6xl px-5 py-24 sm:px-8 sm:py-32">
       <Reveal>
-        <p className="font-mono text-xs uppercase tracking-[0.16em] text-primary">The problem</p>
+        <p className="text-sm text-muted-foreground">The problem</p>
         <h2 className="mt-5 max-w-4xl font-display text-[clamp(2rem,4.6vw,3.75rem)] font-semibold leading-[1.02] tracking-[-0.03em]">
           A model streams 50 tokens a second. Paying on-chain for each one would need a transaction every{' '}
-          <span className="text-primary">20&nbsp;ms</span>.
+          20&nbsp;ms.
         </h2>
       </Reveal>
 
-      <div className="mt-20 grid gap-10 md:grid-cols-2">
+      <div className="mt-16 grid gap-6 md:grid-cols-2">
         <Reveal>
-          <div className="rounded-lg border border-border p-7">
+          <div className="h-full rounded-2xl border border-border bg-card p-6">
             <p className="text-sm text-muted-foreground">
               {real ? `Settling every token on-chain: the ${real.tokens.toLocaleString('en-US')} tokens this gateway has metered` : 'Settling every token on-chain, one minute of output'}
             </p>
@@ -42,11 +42,11 @@ export function Problem() {
           </div>
         </Reveal>
         <Reveal delay={0.12}>
-          <div className="rounded-lg border border-primary/30 bg-primary/[0.03] p-7">
+          <div className="h-full rounded-2xl border border-border bg-card p-6">
             <p className="text-sm text-muted-foreground">
               {real ? `Meter, the same tokens across ${real.sessions.toLocaleString('en-US')} session${real.sessions === 1 ? '' : 's'}` : 'Meter, any number of tokens, one session'}
             </p>
-            <div className="mt-4 font-display text-6xl font-semibold tabular tracking-tight text-primary">
+            <div className="mt-4 font-display text-6xl font-semibold tabular tracking-tight">
               <NumberTicker value={meter} duration={0.8} />
             </div>
             <p className="mt-1 font-mono text-xs text-muted-foreground">
@@ -54,7 +54,7 @@ export function Problem() {
             </p>
             <div className="mt-6 h-2 overflow-hidden rounded-full bg-muted">
               <motion.div
-                className="h-full origin-left rounded-full bg-primary"
+                className="h-full origin-left rounded-full bg-foreground"
                 initial={{ scaleX: 0 }}
                 whileInView={{ scaleX: Math.min(1, meter / perToken + 0.004) }}
                 viewport={{ once: true }}

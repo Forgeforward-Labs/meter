@@ -131,10 +131,10 @@ export function HowItWorks() {
       <div ref={pin} className="hidden min-h-screen items-center lg:motion-safe:flex">
         <div className="mx-auto grid w-full max-w-6xl grid-cols-[0.9fr_1.1fr] items-center gap-16 px-8">
           <div className="relative">
-            <p className="font-mono text-xs uppercase tracking-[0.16em] text-primary">How it works</p>
+            <p className="text-sm text-muted-foreground">How it works</p>
             <div className="mt-8 flex gap-8">
               <div className="relative w-px bg-border">
-                <div ref={bar} className="absolute inset-0 origin-top bg-primary" style={{ transform: 'scaleY(0)' }} />
+                <div ref={bar} className="absolute inset-0 origin-top bg-foreground" style={{ transform: 'scaleY(0)' }} />
               </div>
               <div className="min-h-[300px] flex-1">
                 <ol className="mb-8 flex gap-4 font-mono text-xs">
@@ -166,8 +166,8 @@ export function HowItWorks() {
       </div>
 
       {/* mobile + reduced motion: stacked steps */}
-      <div className="mx-auto max-w-6xl px-5 py-28 sm:px-8 lg:motion-safe:hidden">
-        <p className="font-mono text-xs uppercase tracking-[0.16em] text-primary">How it works</p>
+      <div className="mx-auto max-w-6xl px-5 py-24 sm:px-8 lg:motion-safe:hidden">
+        <p className="text-sm text-muted-foreground">How it works</p>
         <div className="mt-10 space-y-16">
           {STEPS.map((s, i) => (
             <div key={s.k}>

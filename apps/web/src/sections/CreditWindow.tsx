@@ -2,6 +2,8 @@ import { useRef, useState } from 'react'
 import { motion, useAnimationFrame, useInView, useReducedMotion } from 'motion/react'
 import { Switch } from '@/components/ui/switch'
 import { Reveal } from '@/components/Reveal'
+import { TickTape } from '@/components/TickTape'
+import { useWidth } from '@/lib/tape'
 import { cn } from '@/lib/utils'
 
 const TOTAL = 1000 // deposit, abstract units
@@ -11,6 +13,7 @@ const K = 28
 /** Interactive model of the credit window: U races ahead, S catches up only while the client pays. */
 export function CreditWindow() {
   const ref = useRef<HTMLDivElement>(null)
+  const [track, trackWidth] = useWidth<HTMLDivElement>()
   const inView = useInView(ref, { margin: '-20% 0px' })
   const reduced = useReducedMotion()
   const [paying, setPaying] = useState(true)
@@ -36,10 +39,10 @@ export function CreditWindow() {
 
   return (
     <section id="window" className="border-t border-border">
-      <div className="mx-auto max-w-6xl px-5 py-32 sm:px-8 sm:py-40">
+      <div className="mx-auto max-w-6xl px-5 py-24 sm:px-8 sm:py-28">
         <div className="grid gap-12 lg:grid-cols-[0.8fr_1.2fr] lg:items-end">
           <Reveal>
-            <p className="font-mono text-xs uppercase tracking-[0.16em] text-primary">The credit window</p>
+            <p className="text-sm text-muted-foreground">The credit window</p>
             <h2 className="mt-5 font-display text-[clamp(2rem,4.2vw,3.4rem)] font-semibold leading-[1.02] tracking-[-0.03em]">
               Neither side can lose more than one window.
             </h2>
@@ -61,30 +64,22 @@ export function CreditWindow() {
                   initial={{ opacity: 0, y: 6 }}
                   animate={{ opacity: 1, y: 0 }}
                   className={cn(
-                    'rounded-full border px-3 py-1 font-mono text-xs',
-                    paused ? 'border-danger/40 text-danger' : 'border-signed/40 text-signed',
+                    'text-sm',
+                    paused ? 'text-danger' : 'text-signed',
                   )}
                 >
-                  {paused ? 'stream paused · window full' : 'streaming'}
+                  {paused ? 'Stream paused, window full' : 'Streaming'}
                 </motion.span>
               </div>
 
               {/* track */}
-              <div className="relative mt-10 h-16">
-                <div className="absolute inset-x-0 top-1/2 h-3 -translate-y-1/2 rounded-full bg-muted" />
-                {/* consumed U */}
-                <div
-                  className="absolute left-0 top-1/2 h-3 w-full origin-left rounded-full bg-primary/80"
-                  style={{ transform: `translateY(-50%) scaleX(${st.U / TOTAL})` }}
-                />
-                {/* signed S */}
-                <div
-                  className="absolute left-0 top-1/2 h-3 w-full origin-left rounded-full bg-signed"
-                  style={{ transform: `translateY(-50%) scaleX(${st.S / TOTAL})` }}
-                />
+              <div ref={track} className="relative mt-12 h-16">
+                {trackWidth > 0 && (
+                  <TickTape width={trackWidth} height={64} total={TOTAL} step={trackWidth < 420 ? 20 : 10} consumed={st.U} signed={st.S} />
+                )}
                 {/* window bracket from S to S + W */}
                 <div
-                  className={cn('absolute top-0 h-full rounded-md border-x-2 border-dashed transition-colors', paused ? 'border-danger' : 'border-foreground/30')}
+                  className={cn('absolute -inset-y-1 border-x border-dashed transition-colors', paused ? 'border-danger' : 'border-foreground/50')}
                   style={{ left: `${pct(st.S)}%`, width: `${pct(WIN)}%` }}
                 >
                   <span className="absolute -top-6 left-1/2 -translate-x-1/2 font-mono text-[11px] text-muted-foreground">W</span>
@@ -93,11 +88,11 @@ export function CreditWindow() {
 
               <dl className="mt-8 grid grid-cols-3 gap-4 font-mono text-xs">
                 <div>
-                  <dt className="flex items-center gap-2 text-muted-foreground"><span className="size-2 rounded-full bg-primary" />consumed U</dt>
+                  <dt className="flex items-center gap-2 text-muted-foreground"><span className="h-3 w-0.5 bg-primary" />consumed U</dt>
                   <dd className="tabular mt-1 text-lg text-foreground">{st.U}</dd>
                 </div>
                 <div>
-                  <dt className="flex items-center gap-2 text-muted-foreground"><span className="size-2 rounded-full bg-signed" />signed S</dt>
+                  <dt className="flex items-center gap-2 text-muted-foreground"><span className="h-3 w-0.5 bg-signed" />signed S</dt>
                   <dd className="tabular mt-1 text-lg text-foreground">{st.S}</dd>
                 </div>
                 <div>

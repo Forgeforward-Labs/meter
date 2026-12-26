@@ -1,6 +1,7 @@
 import { ArrowRight } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Reveal } from '@/components/Reveal'
+import { cn } from '@/lib/utils'
 import { Logo } from './Nav'
 
 const STACK = [
@@ -14,14 +15,14 @@ const STACK = [
 export function Stack() {
   return (
     <section id="stack" className="border-t border-border">
-      <div className="mx-auto max-w-6xl px-5 py-28 sm:px-8">
+      <div className="mx-auto max-w-6xl px-5 py-24 sm:px-8">
         <Reveal>
-          <p className="font-mono text-xs uppercase tracking-[0.16em] text-primary">Built on Stellar</p>
+          <p className="text-sm text-muted-foreground">Built on Stellar</p>
         </Reveal>
         <div className="mt-10 grid divide-y divide-border border-y border-border md:grid-cols-5 md:divide-x md:divide-y-0">
           {STACK.map(([name, what], i) => (
             <Reveal key={name} delay={i * 0.06}>
-              <div className="py-6 md:px-5 md:first:pl-0">
+              <div className={cn('py-6 md:pr-5', i > 0 && 'md:pl-5')}>
                 <p className="font-display text-lg font-semibold tracking-tight">{name}</p>
                 <p className="mt-1 text-sm text-muted-foreground">{what}</p>
               </div>
@@ -35,12 +36,11 @@ export function Stack() {
 
 export function CTA() {
   return (
-    <section className="relative overflow-hidden border-t border-border">
-      <div className="pointer-events-none absolute inset-0 bg-[radial-gradient(50%_60%_at_50%_100%,rgba(255,210,63,0.12),transparent_70%)]" />
-      <div className="relative mx-auto max-w-6xl px-5 py-36 text-center sm:px-8">
+    <section className="border-t border-border">
+      <div className="mx-auto max-w-6xl px-5 py-32 text-center sm:px-8">
         <Reveal>
-          <h2 className="mx-auto max-w-3xl font-display text-[clamp(2.4rem,6vw,5rem)] font-semibold leading-[0.98] tracking-[-0.035em]">
-            Two transactions.<br /><span className="text-primary">Unlimited tokens.</span>
+          <h2 className="mx-auto max-w-4xl font-display text-[clamp(2.4rem,6vw,5rem)] font-semibold leading-[0.98] tracking-[-0.035em]">
+            Two transactions,<br />however many tokens
           </h2>
         </Reveal>
         <Reveal delay={0.1}>
@@ -48,8 +48,8 @@ export function CTA() {
             Open a channel, chat, switch payments off mid-answer, then settle. Everything in the console runs in your browser.
           </p>
           <div className="mt-10 flex justify-center gap-3">
-            <Button href="#console" size="lg" className="group">
-              Open the console <ArrowRight className="transition-transform duration-300 group-hover:translate-x-0.5" />
+            <Button href="#console" size="lg">
+              Open the console <ArrowRight />
             </Button>
           </div>
         </Reveal>
