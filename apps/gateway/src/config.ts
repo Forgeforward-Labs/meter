@@ -16,6 +16,8 @@ export const ConfigSchema = z.object({
   GATEWAY_SECRET_KEY: Opt,
   /** keeps dashboard sign-ins valid across restarts; random per process when unset */
   AUTH_SECRET: Opt,
+  /** bearer token for the operator dashboard (/v1/admin/*); unset = off */
+  ADMIN_TOKEN: Opt.refine((s) => s === undefined || s.length >= 24, 'ADMIN_TOKEN must be at least 24 characters'),
   TOKEN_CONTRACT: z.string().default(XLM_SAC_TESTNET),
   CHANNEL_WASM_HASH: Opt,
   WINDOW_TOKENS: Int(256),

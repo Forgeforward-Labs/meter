@@ -1,11 +1,12 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useState } from 'react'
 import { motion } from 'motion/react'
 import { ArrowLeft, Download, Droplets, ExternalLink, KeyRound, Loader2, LogOut, MessageSquare, RefreshCw, Wallet } from 'lucide-react'
-import type { DayUsage, DeveloperOverview, DeveloperSession } from '@meter/protocol'
+import type { DeveloperOverview, DeveloperSession } from '@meter/protocol'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Logo } from '@/sections/Nav'
+import { DailyBars } from '@/components/DailyBars'
 import { developer, usageCsv, useDeveloper } from '@/lib/developer'
 import { cn, fmtUnits, short } from '@/lib/utils'
 
@@ -41,76 +42,6 @@ function Tile({ label, value, unit, sub, tone, children }: { label: string; valu
         {children && <div className="mt-auto pt-3">{children}</div>}
       </CardContent>
     </Card>
-  )
-}
-
-/** The last 14 UTC days, zero-filled, so gaps in usage show as gaps. */
-function lastDays(byDay: DayUsage[], n = 14): DayUsage[] {
-  const map = new Map(byDay.map((d) => [d.day, d]))
-  const out: DayUsage[] = []
-  const today = Date.UTC(new Date().getUTCFullYear(), new Date().getUTCMonth(), new Date().getUTCDate())
-  for (let i = n - 1; i >= 0; i--) {
-    const day = new Date(today - i * 86_400_000).toISOString().slice(0, 10)
-    out.push(map.get(day) ?? { day, requests: 0, tokens: 0, cost: '0' })
-  }
-  return out
-}
-
-/** One series (daily spend): one hue, no legend, a tooltip per bar, and a table for screen readers. */
-function SpendChart({ byDay }: { byDay: DayUsage[] }) {
-  const days = useMemo(() => lastDays(byDay), [byDay])
-  const max = days.reduce((m, d) => (big(d.cost) > m ? big(d.cost) : m), 0n)
-  const [hover, setHover] = useState<number | null>(null)
-  const h = hover !== null ? days[hover] : null
-  const label = (day: string) => new Date(`${day}T00:00:00Z`).toLocaleDateString(undefined, { month: 'short', day: 'numeric', timeZone: 'UTC' })
-
-  return (
-    <div>
-      <div className="mb-3 flex h-10 items-end justify-between gap-4">
-        <div>
-          <p className="font-mono text-[11px] text-muted-foreground">{h ? label(h.day) : 'last 14 days'}</p>
-          <p className="tabular font-mono text-sm">
-            {h ? <>{fmtUnits(big(h.cost), 5)} XLM · {h.tokens.toLocaleString()} tokens · {h.requests} request{h.requests === 1 ? '' : 's'}</> : <>{fmtUnits(days.reduce((s, d) => s + big(d.cost), 0n), 5)} XLM spent</>}
-          </p>
-        </div>
-        <p className="font-mono text-[10px] text-muted-foreground">max {fmtUnits(max, 5)} XLM / day</p>
-      </div>
-      <div className="relative h-36 border-b border-border" onMouseLeave={() => setHover(null)}>
-        <div className="pointer-events-none absolute inset-x-0 top-0 border-t border-dashed border-border/60" />
-        <div className="pointer-events-none absolute inset-x-0 top-1/2 border-t border-dashed border-border/40" />
-        <div className="absolute inset-0 flex items-end gap-[2px]">
-          {days.map((d, i) => {
-            const ratio = max > 0n ? Number((big(d.cost) * 1000n) / max) / 1000 : 0
-            return (
-              <button
-                key={d.day}
-                type="button"
-                onMouseEnter={() => setHover(i)}
-                onFocus={() => setHover(i)}
-                onBlur={() => setHover(null)}
-                aria-label={`${label(d.day)}: ${fmtUnits(big(d.cost), 5)} XLM, ${d.tokens} tokens`}
-                className="group relative flex h-full flex-1 items-end outline-none"
-              >
-                <span
-                  className={cn('block w-full rounded-t-[4px] transition-colors', big(d.cost) > 0n ? 'bg-primary/70 group-hover:bg-primary group-focus-visible:bg-primary' : 'bg-transparent')}
-                  style={{ height: big(d.cost) > 0n ? `max(3px, ${ratio * 100}%)` : 0 }}
-                />
-                {hover === i && <span className="pointer-events-none absolute inset-x-0 bottom-0 top-0 -z-10 rounded-sm bg-muted/60" />}
-              </button>
-            )
-          })}
-        </div>
-      </div>
-      <div className="mt-1.5 flex justify-between font-mono text-[10px] text-muted-foreground">
-        <span>{label(days[0]!.day)}</span>
-        <span>today</span>
-      </div>
-      <table className="sr-only">
-        <caption>Spend per day, last 14 days</caption>
-        <thead><tr><th>Day</th><th>XLM</th><th>Tokens</th><th>Requests</th></tr></thead>
-        <tbody>{days.map((d) => <tr key={d.day}><td>{d.day}</td><td>{fmtUnits(big(d.cost), 7)}</td><td>{d.tokens}</td><td>{d.requests}</td></tr>)}</tbody>
-      </table>
-    </div>
   )
 }
 
@@ -293,7 +224,7 @@ function Overview({ o }: { o: DeveloperOverview }) {
             <CardTitle>Spend per day</CardTitle>
             <span className="font-mono text-[11px] text-muted-foreground">UTC</span>
           </CardHeader>
-          <CardContent><SpendChart byDay={o.byDay} /></CardContent>
+          <CardContent><DailyBars days={o.byDay.map((d) => ({ day: d.day, amount: d.cost, tokens: d.tokens, requests: d.requests }))} noun="spent" /></CardContent>
         </Card>
         <Card>
           <CardHeader>

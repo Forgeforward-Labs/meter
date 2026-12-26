@@ -42,6 +42,7 @@ export function Nav() {
             ['#dropin', 'Drop-in'],
             ['#stack', 'Built on'],
             ['#dashboard', 'Dashboard'],
+            ['#operator', 'Operator'],
           ].map(([href, label]) => (
             <a key={href} href={href} className="rounded-full px-3 py-1.5 text-muted-foreground transition-colors hover:text-foreground">
               {label}

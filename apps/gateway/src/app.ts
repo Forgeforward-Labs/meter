@@ -20,6 +20,8 @@ import type { Logger } from './logger'
 import { metered, prepare, type MeterSettings } from './meter'
 import { SessionManager } from './sessions'
 import { WalletAuth } from './auth'
+import { ModelRegistry } from './models'
+import { adminGuard, operatorOverview } from './operator'
 import type { Store } from './store'
 
 export interface AppDeps {
@@ -81,7 +83,10 @@ function limiter(perMin: number) {
 
 export function createApp(d: AppDeps) {
   const { cfg, log } = d
-  const maxOut = d.models.reduce((m, x) => (x.priceOut1k > m ? x.priceOut1k : m), 0n)
+  const startedAt = Date.now()
+  // Configured models plus the operator's saved price changes and pauses.
+  const registry = new ModelRegistry(d.models, d.store)
+  const maxOut = registry.all().reduce((m, x) => (x.priceOut1k > m ? x.priceOut1k : m), 0n)
   const settings: MeterSettings = {
     window: windowFor(cfg.WINDOW_TOKENS, maxOut),
     interval: cfg.METER_INTERVAL,
@@ -95,7 +100,7 @@ export function createApp(d: AppDeps) {
     token: cfg.TOKEN_CONTRACT,
     minDeposit: cfg.MIN_DEPOSIT,
     minRefundWait: cfg.MIN_REFUND_WAIT_LEDGERS,
-    models: d.models,
+    models: () => registry.active(),
   })
   const allowOpen = limiter(cfg.SESSION_OPEN_PER_MIN)
   const allowAuth = limiter(30)
@@ -109,32 +114,41 @@ export function createApp(d: AppDeps) {
 
   const backends: Backends = { ...d.backends, default: d.backend }
   const modelBackend = (m: ModelConfig | undefined) => backendFor(backends, m)
-  const backendNames = [...new Set(d.models.map((m) => modelBackend(m).name))]
-  const discovery: Discovery = {
-    version: 1,
-    payee: d.payee,
-    network: cfg.NETWORK,
-    token: cfg.TOKEN_CONTRACT,
-    decimals: 7,
-    models: d.models.map((m) => ({ id: m.id, priceIn1k: m.priceIn1k.toString(), priceOut1k: m.priceOut1k.toString(), backend: modelBackend(m).name })),
-    providers: providerStatus(backendNames),
-    window: settings.window.toString(),
-    windowTokens: cfg.WINDOW_TOKENS,
-    meterInterval: cfg.METER_INTERVAL,
-    minDeposit: cfg.MIN_DEPOSIT.toString(),
-    channelMode: d.channels.mode,
-    backend:
-      d.models.length === 1 && backendNames[0] !== 'mock'
-        ? `${backendNames[0]}:${d.models[0]?.upstream ?? 'default'}`
-        : backendNames.join(', '),
-    channelWasmHash: d.channels.wasmHash,
+  const servedBackends = [...new Set(registry.all().map((m) => modelBackend(m).name))]
+  const backendOf = (id: string) => {
+    const m = registry.get(id)
+    return m ? modelBackend(m).name : 'unknown'
+  }
+  /** Built per request: the operator can pause models and change prices while the gateway runs. */
+  const buildDiscovery = (): Discovery => {
+    const active = registry.active()
+    const backendNames = [...new Set(active.map((m) => modelBackend(m).name))]
+    return {
+      version: 1,
+      payee: d.payee,
+      network: cfg.NETWORK,
+      token: cfg.TOKEN_CONTRACT,
+      decimals: 7,
+      models: active.map((m) => ({ id: m.id, priceIn1k: m.priceIn1k.toString(), priceOut1k: m.priceOut1k.toString(), backend: modelBackend(m).name })),
+      providers: providerStatus(backendNames),
+      window: settings.window.toString(),
+      windowTokens: cfg.WINDOW_TOKENS,
+      meterInterval: cfg.METER_INTERVAL,
+      minDeposit: cfg.MIN_DEPOSIT.toString(),
+      channelMode: d.channels.mode,
+      backend:
+        active.length === 1 && backendNames[0] !== 'mock'
+          ? `${backendNames[0]}:${active[0]?.upstream ?? 'default'}`
+          : backendNames.join(', '),
+      channelWasmHash: d.channels.wasmHash,
+    }
   }
 
-  app.get('/.well-known/meter', (c) => c.json(discovery))
+  app.get('/.well-known/meter', (c) => c.json(buildDiscovery()))
   app.get('/healthz', (c) => c.json({ ok: true }))
   app.get('/v1/stats', (c) => c.json({ channelMode: d.channels.mode, ...mgr.stats() }))
   app.get('/v1/models', (c) =>
-    c.json({ object: 'list', data: d.models.map((m) => ({ id: m.id, object: 'model', created: 0, owned_by: 'meter' })) }),
+    c.json({ object: 'list', data: registry.active().map((m) => ({ id: m.id, object: 'model', created: 0, owned_by: 'meter' })) }),
   )
 
   app.post('/v1/sessions', async (c) => {
@@ -220,13 +234,89 @@ export function createApp(d: AppDeps) {
     }
   })
 
+  // Operator dashboard: Authorization: Bearer <ADMIN_TOKEN>. Failed attempts are rate limited per IP.
+  const checkAdmin = adminGuard(cfg.ADMIN_TOKEN)
+  const adminFailures = limiter(20)
+  app.use('/v1/admin/*', async (c, next) => {
+    try {
+      checkAdmin(c.req.header('authorization'))
+    } catch (e) {
+      if (e instanceof MeterError && e.code === 'unauthorized' && !adminFailures(clientIp(c))) {
+        return fail(c, new MeterError('rate_limited', 'too many failed admin attempts'), log)
+      }
+      return fail(c, e, log)
+    }
+    await next()
+  })
+
+  app.get('/v1/admin/overview', (c) => {
+    try {
+      return c.json(
+        operatorOverview({
+          store: d.store,
+          mgr,
+          models: registry,
+          backendOf,
+          base: {
+            payee: d.payee,
+            network: cfg.NETWORK,
+            channelMode: d.channels.mode,
+            startedAt,
+            window: settings.window.toString(),
+            windowTokens: cfg.WINDOW_TOKENS,
+            idleCloseMs: cfg.IDLE_CLOSE_MS,
+            providers: providerStatus(servedBackends),
+          },
+        }),
+      )
+    } catch (e) {
+      return fail(c, e, log)
+    }
+  })
+
+  app.post('/v1/admin/sessions/:id/close', async (c) => {
+    try {
+      const r = await mgr.close(mgr.get(c.req.param('id')))
+      log.info({ session: c.req.param('id') }, 'closed by operator')
+      return c.json({ txHash: r.txHash, paid: r.paid.toString(), refunded: r.refunded.toString() })
+    } catch (e) {
+      return fail(c, e, log)
+    }
+  })
+
+  app.post('/v1/admin/close-idle', async (c) => {
+    try {
+      const req = await body(c, z.object({ idleMs: z.number().int().min(0).max(30 * 86_400_000) }))
+      const closed = await mgr.closeIdle(req.idleMs)
+      log.info({ idleMs: req.idleMs, closed }, 'idle sessions closed by operator')
+      return c.json({ closed })
+    } catch (e) {
+      return fail(c, e, log)
+    }
+  })
+
+  app.post('/v1/admin/models', async (c) => {
+    try {
+      const req = await body(
+        c,
+        z.object({ model: z.string().min(1), enabled: z.boolean().optional(), priceIn1k: z.string().optional(), priceOut1k: z.string().optional(), reset: z.boolean().optional() }),
+      )
+      const m = registry.update(req)
+      log.info({ model: m.id, enabled: m.enabled, in1k: m.priceIn1k.toString(), out1k: m.priceOut1k.toString() }, 'model changed by operator')
+      return c.json({ id: m.id, enabled: m.enabled, priceIn1k: m.priceIn1k.toString(), priceOut1k: m.priceOut1k.toString(), overridden: m.overridden })
+    } catch (e) {
+      return fail(c, e, log)
+    }
+  })
+
   app.post('/v1/chat/completions', async (c) => {
     try {
       const sid = c.req.header(METER_SESSION_HEADER)
       if (!sid) throw new MeterError('session_not_found', `missing ${METER_SESSION_HEADER} header`)
       const rt = mgr.get(sid)
       const req = await body(c, ChatRequest)
-      const model = d.models.find((m) => m.id === req.model)
+      const model = registry.get(req.model)
+      if (model && !model.enabled) throw new MeterError('model_not_found', `model ${req.model} is paused by the operator`)
       const input = {
         model: req.model,
         upstreamModel: model?.upstream,
@@ -333,5 +423,5 @@ export function createApp(d: AppDeps) {
     })
   }
 
-  return { app, mgr, settings, discovery }
+  return { app, mgr, settings, discovery: buildDiscovery(), models: registry }
 }

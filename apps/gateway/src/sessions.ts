@@ -91,7 +91,8 @@ export interface SessionManagerDeps {
   minDeposit: bigint
   /** reject channels whose refund waiting period is shorter (ledgers) */
   minRefundWait?: number
-  models: ModelConfig[]
+  /** models new sessions are priced with; a function when they can change at runtime */
+  models: ModelConfig[] | (() => ModelConfig[])
   now?: () => number
 }
 
@@ -125,7 +126,8 @@ export class SessionManager {
     if (info.closing) throw new MeterError('channel_mismatch', 'channel is closing')
     if (info.balance < this.d.minDeposit) throw new MeterError('deposit_too_low', `deposit ${info.balance} < minDeposit ${this.d.minDeposit}`)
 
-    const prices = Object.fromEntries(this.d.models.map((m) => [m.id, { in1k: m.priceIn1k.toString(), out1k: m.priceOut1k.toString() }]))
+    const models = typeof this.d.models === 'function' ? this.d.models() : this.d.models
+    const prices = Object.fromEntries(models.map((m) => [m.id, { in1k: m.priceIn1k.toString(), out1k: m.priceOut1k.toString() }]))
     const t = this.now()
     const row: SessionRow = {
       id: `ses_${randomUUID().replace(/-/g, '')}`,
@@ -148,6 +150,11 @@ export class SessionManager {
     this.d.store.insertSession(row)
     this.d.log.info({ session: row.id, channel, deposit: row.deposit }, 'session opened')
     return this.get(row.id)
+  }
+
+  /** The in-memory runtime of a session, if it is loaded; never loads one. */
+  peek(id: string): SessionRuntime | undefined {
+    return this.live.get(id)
   }
 
   get(id: string): SessionRuntime {

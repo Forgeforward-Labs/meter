@@ -37,6 +37,16 @@ export interface RequestRow {
   ended_at: number
 }
 
+export interface ModelOverrideRow {
+  model: string
+  /** null = keep the configured price */
+  price_in_1k: string | null
+  price_out_1k: string | null
+  /** 1 = served, 0 = paused */
+  enabled: number
+  updated_at: number
+}
+
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS sessions (
   id TEXT PRIMARY KEY,
@@ -81,6 +91,13 @@ CREATE TABLE IF NOT EXISTS prices (
   price_in_1k TEXT NOT NULL,
   price_out_1k TEXT NOT NULL,
   backend TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS model_overrides (
+  model TEXT PRIMARY KEY,
+  price_in_1k TEXT,
+  price_out_1k TEXT,
+  enabled INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS commitments_session ON commitments(session_id);
 CREATE INDEX IF NOT EXISTS requests_session ON requests(session_id);
@@ -177,6 +194,36 @@ export class Store {
 
   sessionTokens(sessionId: string): number {
     return (this.db.prepare('SELECT COALESCE(SUM(prompt_tokens + completion_tokens), 0) AS n FROM requests WHERE session_id = ?').get(sessionId) as { n: number }).n
+  }
+
+  /** Operator changes to models: prices and pauses that override the configuration. */
+  modelOverrides(): ModelOverrideRow[] {
+    return this.db.prepare('SELECT * FROM model_overrides').all() as ModelOverrideRow[]
+  }
+
+  setModelOverride(r: ModelOverrideRow): void {
+    this.db
+      .prepare('INSERT OR REPLACE INTO model_overrides (model, price_in_1k, price_out_1k, enabled, updated_at) VALUES (@model, @price_in_1k, @price_out_1k, @enabled, @updated_at)')
+      .run(r)
+  }
+
+  deleteModelOverride(model: string): void {
+    this.db.prepare('DELETE FROM model_overrides WHERE model = ?').run(model)
+  }
+
+  /** Most recent sessions, any funder. */
+  recentSessions(limit = 100): SessionRow[] {
+    return this.db.prepare('SELECT * FROM sessions ORDER BY created_at DESC LIMIT ?').all(limit) as SessionRow[]
+  }
+
+  /** Every session's money columns and status, for totals. */
+  sessionLedger(): Pick<SessionRow, 'id' | 'funder' | 'status' | 'deposit' | 'consumed' | 'signed' | 'paid' | 'refunded'>[] {
+    return this.db.prepare('SELECT id, funder, status, deposit, consumed, signed, paid, refunded FROM sessions').all() as Pick<SessionRow, 'id' | 'funder' | 'status' | 'deposit' | 'consumed' | 'signed' | 'paid' | 'refunded'>[]
+  }
+
+  /** Every request's usage, streamed (no full copy in memory). */
+  allRequests(): IterableIterator<Pick<RequestRow, 'session_id' | 'model' | 'prompt_tokens' | 'completion_tokens' | 'cost' | 'ended_at'>> {
+    return this.db.prepare('SELECT session_id, model, prompt_tokens, completion_tokens, cost, ended_at FROM requests').iterate() as IterableIterator<Pick<RequestRow, 'session_id' | 'model' | 'prompt_tokens' | 'completion_tokens' | 'cost' | 'ended_at'>>
   }
 
   /** Sessions funded by one account, most recent first. */

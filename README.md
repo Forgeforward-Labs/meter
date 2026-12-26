@@ -22,6 +22,7 @@ const ai = new OpenAI({ baseURL: meter.baseURL, apiKey: 'x', fetch: meter.fetch 
 | Web console on the SDK: chat, live meter, channel panel, stop-paying toggle, explorer links | done; tested in local mode and on testnet from the browser |
 | Browser wallets (Freighter/Varial, xBull, Albedo, LOBSTR, Hana, Rabet) fund the channel and get the refund | done; verified on testnet with a real browser wallet |
 | Developer dashboard (`#dashboard`): wallet sign-in (SEP-10), balance, spend per day and per model, channels, close and refund, CSV | done; tested with a local gateway, sign-in endpoints checked on testnet |
+| Operator dashboard (`#operator`): revenue settled and owed, earnings per day and per model, every session with close, close idle, pause models and change prices | done; tested with a local gateway, admin API checked on testnet |
 | `pnpm demo` one-command testnet demo | done |
 | Headless agent (`pnpm demo:agent`) on local or Stellar channels | done, verified on testnet |
 
@@ -76,6 +77,17 @@ Configuration is in `.env.example`.
 - a CSV export of the same, with exact amounts.
 
 The API behind it, for your own tools: `GET /v1/auth?account=G…` returns the challenge, `POST /v1/auth {transaction}` exchanges the signed challenge for `{token, account, expiresAt}`, and with `Authorization: Bearer <token>`, `GET /v1/me` returns the overview and `POST /v1/me/sessions/:id/close` settles one of the account's sessions (anyone else's looks like a missing one). Types are in `@meter/protocol` (`DeveloperOverview`). Sessions are matched by the channel's funder, so channels funded by the console's throwaway demo wallet don't show up; on a local gateway, the console records a connected wallet as the funder. Tokens are signed with `AUTH_SECRET` if set, otherwise with a random key that resets on restart.
+
+### Operator dashboard
+
+`http://localhost:5173/#operator` is for whoever runs the gateway. Set `ADMIN_TOKEN` (24+ characters) in the gateway's `.env` and restart it (`pnpm demo` makes one), then paste the token into the page; it stays in that tab. Without `ADMIN_TOKEN` the admin API is off and answers 403. The page shows:
+
+- XLM settled on closed channels, XLM owed by open ones (signed, collected at close) and any consumed but not yet signed, the payee's balance on testnet, and tokens, requests, sessions and wallets served;
+- earnings per day for the last 14 days and per model;
+- the models with a **serving** switch and their prices. A paused model leaves discovery and refuses requests, even in open sessions. New prices reach new sessions only, because each session keeps the prices it opened with. Changes are kept in the gateway database across restarts; **Reset** goes back to the configured prices;
+- the latest 100 sessions with funder, consumed, signed and unsigned amounts, **Close** to settle one now, and **Close idle** for every open channel idle longer than a chosen time.
+
+The API behind it, all with `Authorization: Bearer <ADMIN_TOKEN>`: `GET /v1/admin/overview` (`OperatorOverview` in `@meter/protocol`), `POST /v1/admin/sessions/:id/close`, `POST /v1/admin/close-idle {idleMs}` and `POST /v1/admin/models {model, enabled?, priceIn1k?, priceOut1k?, reset?}` with prices in base units per 1k tokens. Wrong tokens are rate limited. The credit window W stays what it was at startup, so raising prices far above the configured ones shrinks the window in tokens until a restart.
 
 ### Point the SDK at your own gateway
 

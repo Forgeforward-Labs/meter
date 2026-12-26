@@ -11,7 +11,7 @@
  * Env: PORT (gateway, default 8787), WEB_PORT (default 5173).
  */
 import { spawn, type ChildProcess } from 'node:child_process'
-import { createHash } from 'node:crypto'
+import { createHash, randomBytes } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { Keypair, rpc } from '@stellar/stellar-sdk'
@@ -33,6 +33,8 @@ step('testnet accounts')
 const gateway = env.GATEWAY_SECRET_KEY ? Keypair.fromSecret(env.GATEWAY_SECRET_KEY) : Keypair.random()
 const agent = env.AGENT_SECRET_KEY ? Keypair.fromSecret(env.AGENT_SECRET_KEY) : Keypair.random()
 writeEnv({ GATEWAY_PUBLIC_KEY: gateway.publicKey(), GATEWAY_SECRET_KEY: gateway.secret(), AGENT_SECRET_KEY: agent.secret() })
+// Operator dashboard token: made once, kept in .env, never printed.
+if (!env.ADMIN_TOKEN || env.ADMIN_TOKEN.length < 24) writeEnv({ ADMIN_TOKEN: randomBytes(24).toString('base64url') })
 for (const [name, kp] of [['gateway', gateway], ['agent', agent]] as const) {
   const exists = await server.getAccount(kp.publicKey()).then(() => true, () => false)
   if (!exists) await friendbot(kp.publicKey())
@@ -106,6 +108,7 @@ if (!(await waitFor(webUrl))) fail('web console did not come up within 30 s')
 console.log(`
   Meter demo is running on Stellar testnet
   console   ${webUrl}/#console
+  operator  ${webUrl}/#operator   (token: ADMIN_TOKEN in .env)
   gateway   ${gatewayUrl}/.well-known/meter
   payee     ${explorer('account', gateway.publicKey())}
 

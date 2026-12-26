@@ -3,9 +3,13 @@ import Landing from '@/pages/Landing'
 
 const Console = lazy(() => import('@/pages/Console'))
 const Dashboard = lazy(() => import('@/pages/Dashboard'))
+const Operator = lazy(() => import('@/pages/Operator'))
 
 function useHashRoute() {
-  const read = () => (window.location.hash === '#console' ? 'console' : window.location.hash === '#dashboard' ? 'dashboard' : 'landing')
+  const read = () => {
+    const h = window.location.hash
+    return h === '#console' ? 'console' : h === '#dashboard' ? 'dashboard' : h === '#operator' ? 'operator' : 'landing'
+  }
   const [route, setRoute] = useState(read)
   useEffect(() => {
     const on = () => setRoute(read())
@@ -21,7 +25,7 @@ export default function App() {
     <div className="grain">
       {route !== 'landing' ? (
         <Suspense fallback={<div className="min-h-screen" />}>
-          {route === 'console' ? <Console /> : <Dashboard />}
+          {route === 'console' ? <Console /> : route === 'dashboard' ? <Dashboard /> : <Operator />}
         </Suspense>
       ) : (
         <Landing />

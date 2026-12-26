@@ -13,6 +13,7 @@ export const ERROR_STATUS = {
   model_not_found: 404,
   settlement_failed: 502,
   unauthorized: 401,
+  forbidden: 403,
 } as const
 
 export type ErrorCode = keyof typeof ERROR_STATUS
