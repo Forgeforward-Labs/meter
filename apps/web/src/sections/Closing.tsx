@@ -7,9 +7,9 @@ import { Logo } from './Nav'
 const STACK = [
   ['MPP channel mode', 'off-chain cumulative commitments'],
   ['one-way-channel contract', 'deposit, close, refund'],
-  ['@stellar/mpp + mppx', 'commitment format and verification'],
-  ['Soroban simulation', 'fee-free checks per commitment'],
-  ['XLM SAC · USDC', 'any SEP-41 token'],
+  ['@stellar/mpp', 'channel close and on-chain state'],
+  ['Soroban simulation', 'commitment bytes checked without a fee'],
+  ['XLM SAC', 'or any SEP-41 token'],
 ]
 
 export function Stack() {

@@ -39,8 +39,8 @@ export function Nav() {
           {[
             ['#how', 'How it works'],
             ['#window', 'Credit window'],
+            ['#trust', 'Guarantees'],
             ['#dropin', 'Drop-in'],
-            ['#stack', 'Built on'],
             ['#dashboard', 'Dashboard'],
             ['#operator', 'Operator'],
           ].map(([href, label]) => (

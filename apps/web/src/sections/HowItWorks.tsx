@@ -21,7 +21,7 @@ const STEPS = [
   {
     k: 'Commit',
     title: 'Sign what you counted',
-    body: 'If the count matches, the client signs a cumulative commitment S off-chain. The gateway verifies it by simulation and never streams more than one credit window ahead.',
+    body: 'If the count matches, the client signs a cumulative commitment S off-chain. The gateway checks it off-chain, saves it before acknowledging, and never streams more than one credit window ahead.',
   },
   {
     k: 'Settle',

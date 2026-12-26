@@ -7,10 +7,11 @@ const CARDS = [
     who: 'For agent builders',
     title: 'Models without keys or cards',
     points: [
-      'Fund one channel, call any model the gateway lists',
+      'Fund one channel, call any model the gateway lists: Ollama, OpenRouter or Claude',
       'Hard budget, max price and payee allowlist in the SDK',
       'Pay for the tokens you received, even if you stop early',
-      'Unused deposit returns when you close',
+      'Unused deposit returns when you close, in full if you never asked anything',
+      'A dashboard of your spend and channels, signed in with your wallet',
     ],
   },
   {
@@ -19,9 +20,10 @@ const CARDS = [
     title: 'Get paid per token, settle once',
     points: [
       'Exposure capped at one credit window per session',
-      'Commitments verified by simulation, no fee per payment',
+      'Commitments checked off-chain, no fee per payment',
       'One settlement transaction however much you sell',
       'Machine-readable price list for agents to discover',
+      'Operator dashboard: revenue, sessions, prices and a pause switch per model',
     ],
   },
 ]

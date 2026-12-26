@@ -1,22 +1,30 @@
 import { motion, useReducedMotion } from 'motion/react'
 import { Reveal } from '@/components/Reveal'
 import { cn } from '@/lib/utils'
+import { DEFAULT_GATEWAY_URL } from '@/lib/gateway'
 
 type Line = { code: string; added?: boolean; changed?: boolean }
 const LINES: Line[] = [
   { code: 'import OpenAI from "openai";' },
-  { code: 'import { openSession, meterFetch } from "@meter/sdk";', added: true },
+  { code: 'import { MeterClient, stellarChannelOpener } from "@meter/sdk";', added: true },
   { code: '' },
-  { code: 'const session = await openSession({ deposit: "5", budget: "2" });', added: true },
+  { code: 'const meter = new MeterClient({', added: true },
+  { code: `  gatewayUrl: "${DEFAULT_GATEWAY_URL}",`, added: true },
+  { code: '  opener: stellarChannelOpener({ funder: wallet, network: "stellar:testnet" }),', added: true },
+  { code: '  guard: { budget: 50_000_000n, maxPriceOut1k: 50_000n, payees: [PAYEE] },', added: true },
+  { code: '});', added: true },
+  { code: 'await meter.openSession({ deposit: 10_000_000n }); // 1 XLM, transaction 1', added: true },
+  { code: '' },
   { code: 'const client = new OpenAI({' },
-  { code: '  baseURL: "http://localhost:8787/v1",', changed: true },
-  { code: '  fetch: meterFetch(session),', added: true },
-  { code: '  apiKey: "not-needed",' },
+  { code: '  baseURL: meter.baseURL,', changed: true },
+  { code: '  fetch: meter.fetch,', changed: true },
+  { code: '  apiKey: "not-needed",', changed: true },
+  { code: '});' },
+  { code: 'const stream = await client.chat.completions.create({' },
+  { code: '  model: "meter-chat-1", stream: true, messages,' },
   { code: '});' },
   { code: '' },
-  { code: 'const stream = await client.chat.completions.create({' },
-  { code: '  model: "meter/mock", stream: true, messages,' },
-  { code: '});' },
+  { code: 'await meter.closeSession(); // transaction 2: pay S, refund the rest', added: true },
 ]
 
 export function DropIn() {
@@ -27,11 +35,12 @@ export function DropIn() {
         <Reveal>
           <p className="text-sm text-muted-foreground">Drop-in</p>
           <h2 className="mt-5 font-display text-[clamp(2rem,4.2vw,3.4rem)] font-semibold leading-[1.02] tracking-[-0.03em]">
-            Four lines.<br />No API key.
+            Your OpenAI code.<br />No API key.
           </h2>
           <p className="mt-6 text-muted-foreground">
-            Keep your OpenAI SDK code. Open a session, point the base URL at Meter, and wrap fetch. The guard checks the
-            budget, the price and the payee before any signature leaves your machine.
+            Open a session, then hand the OpenAI SDK Meter&apos;s base URL and fetch. Every chat call is metered and paid
+            from the channel; nothing else changes. The guard checks the budget, the price and the payee before any
+            signature leaves your machine.
           </p>
         </Reveal>
 
