@@ -42,6 +42,11 @@ export const OpenSessionRequest = z.object({
   channel: z.string().min(1),
   /** ed25519 public key (G... strkey) whose signatures the channel accepts */
   commitmentKey: z.string().min(1),
+  /**
+   * Signature over the commitment for amount 0. Lets the gateway close the channel even if
+   * nothing is spent, so the whole deposit goes back to the funder in the close transaction.
+   */
+  zeroSignature: z.string().regex(/^[0-9a-f]{128}$/i, 'signature must be 64 bytes hex').optional(),
 })
 export type OpenSessionRequest = z.infer<typeof OpenSessionRequest>
 

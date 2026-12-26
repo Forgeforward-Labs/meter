@@ -105,7 +105,12 @@ export class SessionManager {
   }
 
   /** Register a channel the client deployed, after checking it on-chain (GW-3). */
-  async open(channel: string, commitmentKey: string): Promise<SessionRuntime> {
+  /**
+   * Register a deployed channel. `zeroSignature`, a signature over the commitment for 0, is
+   * checked and stored like any commitment, so a session that spends nothing still closes
+   * on-chain with a full refund instead of leaving the deposit in the contract.
+   */
+  async open(channel: string, commitmentKey: string, zeroSignature?: string): Promise<SessionRuntime> {
     const existing = this.d.store.getSessionByChannel(channel)
     if (existing) {
       if (existing.status !== 'open') throw new MeterError('session_closing', 'channel already settled')
@@ -125,6 +130,15 @@ export class SessionManager {
     }
     if (info.closing) throw new MeterError('channel_mismatch', 'channel is closing')
     if (info.balance < this.d.minDeposit) throw new MeterError('deposit_too_low', `deposit ${info.balance} < minDeposit ${this.d.minDeposit}`)
+    if (zeroSignature !== undefined) {
+      let bytes: Uint8Array
+      try {
+        bytes = await this.d.channels.commitmentBytes(channel, 0n)
+      } catch (e) {
+        throw new MeterError('commitment_invalid', `simulation failed: ${(e as Error).message}`)
+      }
+      if (!verifyCommitment(commitmentKey, bytes, zeroSignature)) throw new MeterError('commitment_invalid', 'bad signature on the zero commitment')
+    }
 
     const models = typeof this.d.models === 'function' ? this.d.models() : this.d.models
     const prices = Object.fromEntries(models.map((m) => [m.id, { in1k: m.priceIn1k.toString(), out1k: m.priceOut1k.toString() }]))
@@ -138,7 +152,7 @@ export class SessionManager {
       deposit: info.balance.toString(),
       consumed: '0',
       signed: '0',
-      last_signature: null,
+      last_signature: zeroSignature?.toLowerCase() ?? null,
       status: 'open',
       prices: JSON.stringify(prices),
       created_at: t,
@@ -344,7 +358,8 @@ export class SessionManager {
       const unpaid = rt.U - rt.S
       if (unpaid > 0n) this.d.log.warn({ session: rt.id, unpaid: unpaid.toString() }, 'closing with unpaid consumption (bounded by W)')
       let txHash: string | null = null
-      if (rt.S > 0n && rt.lastSignature) {
+      // lastSignature covers S, or 0 when only the zero commitment was given at open.
+      if (rt.lastSignature) {
         try {
           txHash = await this.d.channels.close(rt.row.channel, rt.S, rt.lastSignature)
         } catch (e) {
@@ -354,7 +369,8 @@ export class SessionManager {
           throw new MeterError('settlement_failed', `close failed: ${(e as Error).message}`)
         }
       }
-      // With S = 0 there is nothing to claim; the funder recovers the deposit through the contract's refund path.
+      // Without any signature (an older client that spent nothing) no close is submitted; the
+      // funder recovers the deposit through the contract's refund path.
       const paid = rt.S
       const refunded = rt.D - rt.S
       rt.status = 'closed'

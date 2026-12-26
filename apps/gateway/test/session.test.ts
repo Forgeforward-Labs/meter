@@ -241,6 +241,38 @@ describe('adversarial', () => {
     expect((await r2.json()).error.code).toBe('deposit_too_low')
   })
 
+  it('settles a session that spent nothing with a full refund, using the zero commitment', async () => {
+    const gw = makeGateway()
+    const m = makeClient(gw)
+    const l = await m.openSession({ deposit: D })
+    expect(gw.store.getSession(l.sessionId)!.last_signature).toMatch(/^[0-9a-f]{128}$/) // persisted at open
+    const r = await m.closeSession()
+    expect(r.txHash).toBeTruthy()
+    expect(gw.channels.get(l.channel)!.payouts).toEqual({ recipient: 0n, funder: D })
+    expect(gw.channels.txCount).toBe(2) // deploy + close
+  })
+
+  it('keeps the old behaviour for a client without a zero commitment, and refuses a bad one', async () => {
+    const gw = makeGateway()
+    const k = Keypair.random()
+    const post = (channel: string, extra: object = {}) =>
+      gw.fetch(`${GW}/v1/sessions`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ channel, commitmentKey: k.publicKey(), ...extra }) })
+    const old = gw.channels.create({ funder: 'G', recipient: gw.payee, token: gw.cfg.TOKEN_CONTRACT, deposit: D, commitmentKey: k.publicKey() })
+    const { sessionId } = (await (await post(old.channel)).json()) as { sessionId: string }
+    const closed = await (await gw.fetch(`${GW}/v1/sessions/${sessionId}/close`, { method: 'POST' })).json()
+    expect(closed.txHash).toBeNull()
+    expect(gw.channels.get(old.channel)!.payouts).toBeUndefined()
+
+    const ch = gw.channels.create({ funder: 'G', recipient: gw.payee, token: gw.cfg.TOKEN_CONTRACT, deposit: D, commitmentKey: k.publicKey() })
+    const wrongAmount = signCommitment(k, ch.channel, 1n, gw.cfg.NETWORK)
+    const r = await post(ch.channel, { zeroSignature: wrongAmount })
+    expect(r.status).toBe(400)
+    expect((await r.json()).error.code).toBe('commitment_invalid')
+    const otherKey = signCommitment(Keypair.random(), ch.channel, 0n, gw.cfg.NETWORK)
+    expect((await post(ch.channel, { zeroSignature: otherKey })).status).toBe(400)
+    expect((await post(ch.channel, { zeroSignature: signCommitment(k, ch.channel, 0n, gw.cfg.NETWORK) })).status).toBe(200)
+  })
+
   it('guard: payee allowlist, max price, budget throw typed errors before signing (SDK-4)', async () => {
     const gw = makeGateway()
     await expect(makeClient(gw, { guard: { budget: D, maxPriceOut1k: 50_000n, payees: ['GSOMEONEELSE'] } }).openSession({ deposit: D })).rejects.toBeInstanceOf(PayeeNotAllowedError)

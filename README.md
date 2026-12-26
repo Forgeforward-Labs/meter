@@ -8,23 +8,54 @@ await meter.openSession({ deposit: 10_000_000n })                        // 1 XL
 const ai = new OpenAI({ baseURL: meter.baseURL, apiKey: 'x', fetch: meter.fetch })        // the 2-line change
 ```
 
-## Status
+## What's built
 
-| Part | State |
-|---|---|
-| Protocol: bigint pricing, window rules, commitment bytes (match `@stellar/mpp`) | done, tested |
-| Gateway: OpenAI-compatible SSE + JSON, sessions, metering, credit window, 402, commitments, close, idle close, SQLite | done, tested |
-| SDK: `fetch` wrapper for the OpenAI SDK, token-count check, guard, 402 retry, close | done, tested |
-| Model backends: mock, Ollama, OpenRouter, any OpenAI-compatible upstream; several models at once, each with its own price | done, tested |
-| Console: agent presets, model picker, reply language | done |
-| Channel: local fake chain (dev/tests) | done |
-| Channel: Stellar testnet deploy, verify, close | done, verified on testnet (`pnpm e2e:testnet`) |
-| Web console on the SDK: chat, live meter, channel panel, stop-paying toggle, explorer links | done; tested in local mode and on testnet from the browser |
-| Browser wallets (Freighter/Varial, xBull, Albedo, LOBSTR, Hana, Rabet) fund the channel and get the refund | done; verified on testnet with a real browser wallet |
-| Developer dashboard (`#dashboard`): wallet sign-in (SEP-10), balance, spend per day and per model, channels, close and refund, CSV | done; tested with a local gateway, sign-in endpoints checked on testnet |
-| Operator dashboard (`#operator`): revenue settled and owed, earnings per day and per model, every session with close, close idle, pause models and change prices | done; tested with a local gateway, admin API checked on testnet |
-| `pnpm demo` one-command testnet demo | done |
-| Headless agent (`pnpm demo:agent`) on local or Stellar channels | done, verified on testnet |
+### Payment protocol (`packages/protocol`)
+- **Exact money math:** all amounts are whole-number base units, never floats. Cost is the token count times the price per 1k, rounded up.
+- **Commitments:** each one is the running total the agent has agreed to pay, signed by the agent. The byte format matches `@stellar/mpp`, so it lines up with the on-chain contract.
+- **Credit window:** the gateway serves at most a fixed amount of unpaid usage before it needs a new commitment.
+- **Shared types and errors** used by every other package.
+
+### Gateway (`apps/gateway`)
+- **Drop-in for the OpenAI API:** existing OpenAI client code works against it, for streamed (SSE) and plain JSON replies.
+- **Live metering:** tokens are counted as they stream. When the agent runs out of credit the gateway pauses and asks for a new commitment (HTTP 402), and it stops if the agent's count and its own disagree.
+- **Persisted before acknowledged:** every commitment is stored in SQLite before the gateway confirms it.
+- **Closing:** a channel settles for the highest signed amount and the rest is refunded to the funder. Idle channels close on their own. The SDK signs a commitment for 0 when it opens, so a channel that is opened and closed without a request still settles on-chain with the whole deposit refunded.
+- **Two kinds of channel:** a simulated chain for development and tests, or the Stellar testnet (the contract is deployed, checked and closed on chain).
+- **Models:** a built-in mock, Ollama, OpenRouter and any other OpenAI-compatible upstream. Several models are served at once, each with its own price.
+- **Developer sign-in:** a wallet signs a [SEP-10](https://github.com/stellar/stellar-protocol/blob/master/ecosystem/sep-0010.md) challenge (signed, never submitted, so nothing moves) and gets a token valid for an hour. A wallet only sees its own channels.
+- **Operator API:** off unless `ADMIN_TOKEN` is set. It reports revenue and sessions, closes one channel or all idle ones, and pauses models or changes prices. Price changes are stored and reach new sessions only.
+- **Discovery:** `/.well-known/meter` lists the payee, network, models and prices.
+
+### SDK (`packages/sdk`)
+- **One wrapper for the OpenAI SDK:** `MeterClient` wraps its `fetch` and handles signing, the 402 retry and closing.
+- **Guard:** a budget cap, a maximum price per token, and the payees the agent agrees to pay.
+- **Token-count check:** the agent counts tokens itself, so the gateway can't overcharge.
+- **Any gateway:** `gatewayUrl` can point at a self-hosted gateway, including one behind a path prefix. Only that gateway's completions are metered; other requests pass through untouched.
+
+### Contract (`contracts/one-way-channel`)
+- The Stellar one-way payment channel contract, deployed and closed on testnet.
+
+### Web app (`apps/web`)
+- **Landing page** with the gateway's live numbers.
+- **Console (`#console`):** chat with a live cost meter, a channel panel, a stop-paying switch, explorer links, and Markdown answers with highlighted code. Also:
+  - agent presets, a model picker grouped by provider, and a reply-language choice;
+  - a gateway picker to switch to another gateway, locked while a channel is open;
+  - browser wallets (Freighter, xBull, Albedo, LOBSTR, Hana, Rabet) fund the channel and receive the refund.
+- **Developer dashboard (`#dashboard`):** wallet sign-in, balance with a testnet Friendbot button, spend per day and per model, channels with Close, and a CSV export.
+- **Operator dashboard (`#operator`):** opened with the admin token. XLM settled and still owed, the payee balance, earnings per day and per model, every session with Close and Close idle, and models that can be paused or repriced.
+
+### Scripts and examples
+- **`pnpm demo`:** one command that sets up testnet keys, funds accounts, creates the admin token, and starts the gateway and web app.
+- **`pnpm demo:agent`:** a headless agent (`examples/agent.ts`) on local or Stellar channels.
+- **`pnpm testnet:setup` and `pnpm e2e:testnet`:** a real deploy and close on testnet.
+
+### How far each part is verified
+- **Tests:** protocol, SDK and gateway suites (`pnpm test`), with typecheck and lint.
+- **On testnet:** the end-to-end run (`pnpm e2e:testnet`), the headless agent, funding and refunds from a real browser wallet, the developer sign-in endpoints, and the operator API's "off" response.
+- **Against a local gateway only:** both dashboards. Neither has been tried with a wallet extension signing in or with real testnet channels.
+
+Known limits are listed under [What is mocked or unfinished](#what-is-mocked-or-unfinished).
 
 ## Try it in one command (testnet)
 
@@ -41,7 +72,7 @@ In the console, open a channel: with **Connect wallet** your own wallet signs th
 
 ```bash
 pnpm testnet:setup   # Friendbot-funds a gateway and an agent account, installs the pinned wasm, writes .env
-pnpm e2e:testnet     # deploy a channel with 2 XLM, 3 metered completions, close, check balances on-chain
+pnpm e2e:testnet     # deploy a channel with 2 XLM, 3 metered completions, close, check balances on-chain; then open and close an unused channel and check the full refund
 ```
 
 A run from Dec 23, 2026 (3 completions, 4395 base units consumed and paid, 1.9995605 XLM refunded):
@@ -132,6 +163,6 @@ In the console, pick an **agent** (Assistant, Coder, Tutor, Stellar guide: each 
 - `CHANNEL_MODE=local` simulates the channel contract in-process. It enforces the same close rules but nothing goes on-chain.
 - The one-way-channel contract is experimental and unaudited; the Stellar channel spec is a draft. Testnet only.
 - Non-streaming requests stop at the credit window, because the client cannot sign mid-response.
-- A channel closed with nothing signed sends no close transaction, so its deposit stays in the contract until the funder reclaims it through the contract's refund path. The dashboard marks these "nothing signed" but can't reclaim them yet.
+- A client that doesn't send the zero commitment at open (anything not using this SDK) and spends nothing gets no close transaction, so its deposit stays in the contract until the funder reclaims it through the contract's refund path. The dashboard marks these "nothing signed".
 
 See [docs/protocol.md](docs/protocol.md) for the protocol and which test proves each guarantee.

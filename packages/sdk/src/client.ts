@@ -108,7 +108,8 @@ export class MeterClient {
     const res = await this.f(`${this.gatewayUrl}/v1/sessions`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ channel: opened.channel, commitmentKey: this.commitmentKey.publicKey() }),
+      // A commitment for 0 lets the gateway settle (and refund everything) even if nothing is spent.
+      body: JSON.stringify({ channel: opened.channel, commitmentKey: this.commitmentKey.publicKey(), zeroSignature: signCommitment(this.commitmentKey, opened.channel, 0n, d.network) }),
     })
     if (!res.ok) throw await apiError(res)
     const body = (await res.json()) as { sessionId: string; deposit: string }

@@ -167,7 +167,7 @@ function SessionsTable({ o }: { o: DeveloperOverview }) {
                           close {short(s.closeTx, 4, 4)} <ExternalLink className="size-3" />
                         </a>
                       )}
-                      {s.status === 'closed' && !s.closeTx && <span className="text-muted-foreground" title="Nothing was signed, so the gateway submitted no close; reclaim the deposit through the channel's refund path">nothing signed</span>}
+                      {s.status === 'closed' && !s.closeTx && <span className="text-muted-foreground" title="Opened without a zero commitment and nothing was signed, so the gateway submitted no close; reclaim the deposit through the channel's refund path">nothing signed</span>}
                     </span>
                   )}
                 </td>

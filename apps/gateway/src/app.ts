@@ -155,7 +155,7 @@ export function createApp(d: AppDeps) {
     try {
       if (!allowOpen(clientIp(c))) throw new MeterError('rate_limited', 'too many session opens')
       const req = await body(c, OpenSessionRequest)
-      const rt = await mgr.open(req.channel, req.commitmentKey)
+      const rt = await mgr.open(req.channel, req.commitmentKey, req.zeroSignature)
       const v = mgr.view(rt)
       return c.json({ sessionId: v.sessionId, deposit: v.deposit, signed: v.signed, consumed: v.consumed })
     } catch (e) {

@@ -2,6 +2,8 @@
  * End-to-end on Stellar testnet (pnpm e2e:testnet):
  * deploy a one-way-channel with a deposit, 3 metered completions through the
  * official OpenAI SDK (2 streamed, 1 not), close, and assert the result on-chain.
+ * Then a second channel that is opened and closed without a request: the zero
+ * commitment given at open must settle it with the whole deposit refunded.
  * Needs `pnpm testnet:setup` first. The gateway runs in-process with the real
  * Stellar channel adapter; only the model is mocked.
  */
@@ -81,6 +83,20 @@ console.log(`close   ${explorer('tx', settled.txHash ?? 'none')}`)
 
 const closed = await getChannelState({ channel: l.channel, network: cfg.NETWORK, rpcUrl })
 const gwAfter = await tokenBalance(cfg.GATEWAY_PUBLIC_KEY!)
+
+// Open and walk away: nothing spent, so the close must refund the whole deposit on-chain.
+const idle = new MeterClient({
+  gatewayUrl: GW,
+  fetch: inproc,
+  opener: stellarChannelOpener({ funder: agent, network: cfg.NETWORK, rpcUrl, refundWaitingPeriod: 17_280 }),
+  guard: { budget: DEPOSIT, maxPriceOut1k: 50_000n, payees: [cfg.GATEWAY_PUBLIC_KEY!] },
+  onError: (e) => errors.push(e),
+})
+const IDLE_DEPOSIT = 10_000_000n // 1 XLM, the minimum
+const li = await idle.openSession({ deposit: IDLE_DEPOSIT })
+const idleSettled = await idle.closeSession()
+console.log(`idle    ${explorer('tx', idleSettled.txHash ?? 'none')} (opened and closed without a request)`)
+const idleClosed = await getChannelState({ channel: li.channel, network: cfg.NETWORK, rpcUrl })
 const checks: [string, boolean][] = [
   ['no client errors', errors.length === 0],
   ['paid = U (every answer fully signed)', settled.paid === l.U],
@@ -88,9 +104,11 @@ const checks: [string, boolean][] = [
   ['channel balance on-chain is 0 after close', closed.balance === 0n],
   // gateway also paid the close tx fee in XLM, so its XLM balance rises by paid minus the fee
   ['gateway received paid minus close fee', gwAfter - gwBefore <= settled.paid && gwAfter - gwBefore > settled.paid - 10_000_000n],
+  ['unused channel closes on-chain', idleSettled.txHash !== null],
+  ['unused channel pays 0 and refunds the whole deposit', idleSettled.paid === 0n && idleSettled.refunded === IDLE_DEPOSIT && idleClosed.balance === 0n],
 ]
 for (const [name, ok] of checks) console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}`)
-console.log(`\npaid ${fromBaseUnits(settled.paid)} XLM · refunded ${fromBaseUnits(settled.refunded)} XLM · 2 transactions · ${((Date.now() - t0) / 1000).toFixed(1)} s`)
+console.log(`\npaid ${fromBaseUnits(settled.paid)} XLM · refunded ${fromBaseUnits(settled.refunded)} XLM · 2 transactions per channel · ${((Date.now() - t0) / 1000).toFixed(1)} s`)
 if (errors.length) console.error(errors)
 store.close()
 process.exit(checks.every(([, ok]) => ok) ? 0 : 1)
