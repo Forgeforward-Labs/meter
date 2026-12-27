@@ -26,8 +26,8 @@ ENV NODE_ENV=production \
     DB_PATH=/data/meter.db \
     TRUST_PROXY=true \
     LOG_LEVEL=info
+# Mount a volume at /data (Railway Volumes, or docker run -v); Railway rejects the VOLUME instruction.
 RUN mkdir -p /data
-VOLUME /data
 EXPOSE 8787
 WORKDIR /app/apps/gateway
 CMD ["node", "--import", "tsx", "src/server.ts"]
