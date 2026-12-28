@@ -31,6 +31,7 @@ It binds the channel, network and amount, so a commitment cannot be replayed els
 3. **Stream.** OpenAI-format `data:` chunks. After every `K` output tokens the gateway sends `event: meter` with `{u, s, tokens, final}`. The client checks the claim against its own count (tolerance: 2% or 8 tokens) and signs `u` in the background via `POST /v1/sessions/:id/commitments`. The SDK strips meter events before the OpenAI SDK sees them.
 4. **Window.** If the next delta would make `U - S > W`, the gateway emits a meter event and pauses up to `PAUSE_TIMEOUT_MS`; with no commitment it ends with `finish_reason: "payment_required"`.
 5. **Close.** `POST /v1/sessions/:id/close` or 15 minutes idle: one `close(S, sig)` transaction pays `S` and refunds `D - S`. With nothing spent, `S = 0` and the zero commitment refunds all of `D`.
+6. **Funder's way out.** If the gateway never closes (it lost its database, or is gone), the funder calls `close_start`, waits the channel's refund period (17,280 ledgers, about a day, by default), then `refund` returns what the channel holds. The gateway can still close with the last signature during the wait, so neither side can take the other's money. The SDK has `findFundedChannels`, `startRefund` and `withdrawRefund`; the developer dashboard lists every such channel from the chain, gateway or not. `pnpm e2e:testnet` runs this path with a 1-ledger wait.
 
 ## Guarantees and their tests
 

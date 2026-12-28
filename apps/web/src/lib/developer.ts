@@ -8,7 +8,7 @@
  */
 import { useSyncExternalStore } from 'react'
 import { fromBaseUnits, type AuthChallenge, type AuthToken, type DeveloperOverview, type Discovery } from '@meter/protocol'
-import { friendbot } from '@meter/sdk'
+import { findFundedChannels, friendbot, startRefund, withdrawRefund, type ChannelOnChain } from '@meter/sdk'
 import { gatewayUrl, subscribeGateway } from './gateway'
 import { connectWallet, disconnectWallet, rememberedWallet, walletError, walletSigner, xlmBalance, type ConnectedWallet } from './wallet'
 
@@ -21,12 +21,19 @@ export interface DevState {
   balance?: bigint | null
   token: AuthToken | null
   overview: DeveloperOverview | null
+  /**
+   * Channels this wallet funded that still hold a deposit, read from the chain (not the
+   * gateway): null = not looked yet. The funder can recover any of them alone.
+   */
+  recovery: { channels: ChannelOnChain[] | null; loading: boolean; error: string | null; checkedAt: number | null }
   /** what is in progress, for button spinners */
-  busy: null | 'connect' | 'sign-in' | 'refresh' | 'fund' | `close:${string}`
+  busy: null | 'connect' | 'sign-in' | 'refresh' | 'fund' | `close:${string}` | `refund:${string}` | `withdraw:${string}`
   error: string | null
   /** last successful refresh, ms */
   updatedAt: number | null
 }
+
+const NO_RECOVERY: DevState['recovery'] = { channels: null, loading: false, error: null, checkedAt: null }
 
 const tokenKey = (gw: string, account: string) => `meter.auth:${gw}:${account}`
 
@@ -56,7 +63,7 @@ class DeveloperStore {
   constructor() {
     const gw = gatewayUrl()
     const wallet = rememberedWallet()
-    this.state = { gatewayUrl: gw, gateway: 'connecting', discovery: null, wallet, token: savedToken(gw, wallet?.address), overview: null, busy: null, error: null, updatedAt: null }
+    this.state = { gatewayUrl: gw, gateway: 'connecting', discovery: null, wallet, token: savedToken(gw, wallet?.address), overview: null, recovery: NO_RECOVERY, busy: null, error: null, updatedAt: null }
     subscribeGateway(() => void this.switchGateway())
   }
 
@@ -100,9 +107,12 @@ class DeveloperStore {
       if (gw !== this.state.gatewayUrl) return
       this.set({ discovery: d, gateway: 'online' })
       void this.loadBalance()
+      void this.loadRecovery()
       if (this.state.token) await this.refresh()
     } catch {
       if (gw === this.state.gatewayUrl) this.set({ gateway: 'offline' })
+      // the chain does not need the gateway: recovery still works while it is down
+      void this.loadRecovery()
     }
   }
 
@@ -122,8 +132,9 @@ class DeveloperStore {
     this.set({ busy: 'connect', error: null })
     try {
       const wallet = await connectWallet(d.network)
-      this.set({ wallet, balance: undefined, overview: null, token: savedToken(this.state.gatewayUrl, wallet.address) })
+      this.set({ wallet, balance: undefined, overview: null, recovery: NO_RECOVERY, token: savedToken(this.state.gatewayUrl, wallet.address) })
       void this.loadBalance()
+      void this.loadRecovery()
       if (this.state.token) await this.refresh()
     } catch (e) {
       const msg = walletError(e)
@@ -136,7 +147,7 @@ class DeveloperStore {
   disconnect = async () => {
     this.signOut()
     await disconnectWallet()
-    this.set({ wallet: null, balance: undefined })
+    this.set({ wallet: null, balance: undefined, recovery: NO_RECOVERY })
   }
 
   /** SEP-10: fetch a challenge, have the wallet sign it (nothing is submitted), trade it for a token. */
@@ -206,6 +217,45 @@ class DeveloperStore {
       void this.loadBalance()
     } catch (e) {
       this.set({ error: `Close failed: ${(e as Error).message}` })
+    } finally {
+      this.set({ busy: null })
+    }
+  }
+
+  private get network() {
+    return this.state.discovery?.network ?? 'stellar:testnet'
+  }
+
+  /** Look up, on-chain, every Meter channel this wallet funded that still holds a deposit. */
+  loadRecovery = async () => {
+    const wallet = this.state.wallet
+    if (!wallet || this.state.recovery.loading) return
+    this.set({ recovery: { ...this.state.recovery, loading: true, error: null } })
+    try {
+      const channels = await findFundedChannels(wallet.address, this.network, { wasmHash: this.state.discovery?.channelWasmHash ?? null })
+      if (this.state.wallet?.address !== wallet.address) return
+      this.set({ recovery: { channels, loading: false, error: null, checkedAt: Date.now() } })
+    } catch (e) {
+      this.set({ recovery: { ...this.state.recovery, loading: false, error: `Could not read your channels from the chain: ${(e as Error).message}` } })
+    }
+  }
+
+  /** Funder's way out, step 1: start the channel's refund waiting period (close_start). */
+  startRefund = async (channel: string) => this.funderTx(`refund:${channel}`, () => startRefund(channel, walletSigner(this.state.wallet!.address, this.network), this.network))
+
+  /** Step 2, once the waiting period has passed: move what the channel holds back to the wallet. */
+  withdraw = async (channel: string) => this.funderTx(`withdraw:${channel}`, () => withdrawRefund(channel, walletSigner(this.state.wallet!.address, this.network), this.network))
+
+  private async funderTx(busy: DevState['busy'], run: () => Promise<unknown>) {
+    if (!this.state.wallet || this.state.busy) return
+    this.set({ busy, error: null })
+    try {
+      await run()
+      await this.loadRecovery()
+      void this.loadBalance()
+    } catch (e) {
+      const msg = walletError(e)
+      this.set({ error: /#3\b|RefundWaitingPeriodNotElapsed/.test(msg) ? 'The refund waiting period has not passed yet.' : msg })
     } finally {
       this.set({ busy: null })
     }

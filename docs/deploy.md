@@ -21,7 +21,7 @@ It reads `.env` for the keys (`pnpm demo` or `pnpm testnet:setup` makes them) an
 ## Gateway and Ollama on Railway
 
 1. Create a project and a `gateway` service, then deploy this folder: `railway up --service gateway` from the repo root. It builds the root `Dockerfile`; `railway.json` sets the health check to `/healthz` and one replica. `.railwayignore` keeps `.env`, databases and `node_modules` out of the upload.
-2. Add a **volume** to the gateway service, mounted at `/data` (`railway volume add --service gateway --mount-path /data`).
+2. Add a **volume** to the gateway service, mounted at `/data` (`railway volume add --service gateway --mount-path /data`). Do this before opening any channel: without it every redeploy or variable change wipes the database, and the gateway loses the signatures it needs to close open channels (their funders then have to use the refund path in the dashboard). The gateway checks this at startup: with no Railway volume over `DB_PATH` it logs `DATABASE WILL NOT SURVIVE A RESTART`, and `/healthz` and `/v1/stats` report `durableStore: false`.
 3. Add an `ollama` service and deploy only its folder: `railway up deploy/ollama --path-as-root --service ollama`. Its own `railway.json` builds `deploy/ollama/Dockerfile` with a health check on `/`. Set `OLLAMA_HOST=[::]:11434` on it (Railway's private network uses IPv6) and give it no public domain.
 4. Give the gateway a public domain (Settings → Networking), then set its variables (Raw Editor, so values never sit in your shell history):
 

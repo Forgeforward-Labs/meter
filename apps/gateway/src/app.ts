@@ -1,3 +1,4 @@
+import type { StorageCheck } from './storage'
 import { Hono, type Context } from 'hono'
 import { cors } from 'hono/cors'
 import { z } from 'zod'
@@ -37,6 +38,8 @@ export interface AppDeps {
   backends?: Omit<Backends, 'default'>
   log: Logger
   payee: string
+  /** whether DB_PATH survives a restart (from checkStorage) */
+  storage?: StorageCheck
 }
 
 const ChatRequest = z
@@ -152,8 +155,8 @@ export function createApp(d: AppDeps) {
   }
 
   app.get('/.well-known/meter', (c) => c.json(buildDiscovery()))
-  app.get('/healthz', (c) => c.json({ ok: true }))
-  app.get('/v1/stats', (c) => c.json({ channelMode: d.channels.mode, ...mgr.stats() }))
+  app.get('/healthz', (c) => c.json({ ok: true, durableStore: d.storage?.durable ?? null }))
+  app.get('/v1/stats', (c) => c.json({ channelMode: d.channels.mode, durableStore: d.storage?.durable ?? null, ...mgr.stats() }))
   app.get('/v1/models', (c) =>
     c.json({ object: 'list', data: registry.active().map((m) => ({ id: m.id, object: 'model', created: 0, owned_by: 'meter' })) }),
   )

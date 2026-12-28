@@ -1,12 +1,13 @@
 import { useEffect, useState } from 'react'
 import { motion } from 'motion/react'
-import { ArrowLeft, Download, Droplets, ExternalLink, KeyRound, Loader2, LogOut, MessageSquare, RefreshCw, Wallet } from 'lucide-react'
+import { ArrowLeft, Download, Droplets, ExternalLink, KeyRound, LifeBuoy, Loader2, LogOut, MessageSquare, RefreshCw, Wallet } from 'lucide-react'
 import type { DeveloperOverview, DeveloperSession } from '@meter/protocol'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Logo } from '@/sections/Nav'
 import { DailyBars } from '@/components/DailyBars'
+import { LEDGER_SECONDS, refundState, type ChannelOnChain } from '@meter/sdk'
 import { developer, usageCsv, useDeveloper } from '@/lib/developer'
 import { cn, fmtUnits, short } from '@/lib/utils'
 
@@ -251,6 +252,102 @@ function Overview({ o }: { o: DeveloperOverview }) {
   )
 }
 
+function duration(ledgers: number): string {
+  const m = Math.ceil((ledgers * LEDGER_SECONDS) / 60)
+  return m < 60 ? `~${m} min` : `~${Math.round(m / 6) / 10} h`
+}
+
+function RecoveryRow({ c, network, known }: { c: ChannelOnChain; network: string | undefined; known: 'open' | 'closed' | 'unknown' | null }) {
+  const d = useDeveloper()
+  const st = refundState(c)
+  const busyRefund = d.busy === `refund:${c.channel}`
+  const busyWithdraw = d.busy === `withdraw:${c.channel}`
+  return (
+    <tr className="border-t border-border/60 align-middle">
+      <td className="whitespace-nowrap py-2.5 font-mono text-[11px]">
+        <a className="inline-flex items-center gap-1 text-muted-foreground hover:text-foreground" href={explorer(network, 'contract', c.channel)} target="_blank" rel="noreferrer">
+          {short(c.channel, 4, 4)} <ExternalLink className="size-3" />
+        </a>
+      </td>
+      <td className="tabular py-2.5 text-right font-mono text-xs">{fmtUnits(c.balance, 4)}</td>
+      <td className="py-2.5 text-xs text-muted-foreground">
+        {known === 'open' ? 'open on this gateway: close it above' : known === 'closed' ? 'gateway closed it without a signature' : known === 'unknown' ? 'not known to this gateway' : 'sign in to compare'}
+      </td>
+      <td className="py-2.5 text-xs">
+        {st.kind === 'open' && <span className="text-muted-foreground">refund not started</span>}
+        {st.kind === 'waiting' && <span title={`${st.ledgersLeft} ledgers to go`}>withdraw in {duration(st.ledgersLeft)}</span>}
+        {st.kind === 'ready' && <span className="text-signed">ready to withdraw</span>}
+      </td>
+      <td className="py-2.5 text-right">
+        {st.kind === 'open' && known !== 'open' && (
+          <Button size="sm" variant="outline" className="h-8 px-3 text-xs" disabled={!!d.busy} onClick={() => void developer.startRefund(c.channel)}
+            title={`Start the refund waiting period (${duration(c.refundWaitingPeriod)}). The gateway can still close with your last signature meanwhile.`}>
+            {busyRefund ? <><Loader2 className="animate-spin" /> Waiting for the wallet…</> : 'Start refund'}
+          </Button>
+        )}
+        {st.kind === 'ready' && (
+          <Button size="sm" className="h-8 px-3 text-xs" disabled={!!d.busy} onClick={() => void developer.withdraw(c.channel)}>
+            {busyWithdraw ? <><Loader2 className="animate-spin" /> Waiting for the wallet…</> : `Withdraw ${fmtUnits(c.balance, 2)} XLM`}
+          </Button>
+        )}
+      </td>
+    </tr>
+  )
+}
+
+/**
+ * Read from the chain, not the gateway: every channel this wallet funded that still holds
+ * money. Works even if the gateway lost its records or is offline.
+ */
+function Recovery({ o }: { o: DeveloperOverview | null }) {
+  const d = useDeveloper()
+  const r = d.recovery
+  if (!d.wallet || d.discovery?.channelMode === 'local') return null
+  const knownOpen = new Set(o?.sessions.filter((s) => s.status !== 'closed').map((s) => s.channel))
+  const knownClosed = new Set(o?.sessions.filter((s) => s.status === 'closed').map((s) => s.channel))
+  const rows = r.channels ?? []
+  // a channel the gateway has open is handled by the Close button; show it only once a refund has started
+  const shown = rows.filter((c) => !knownOpen.has(c.channel) || refundState(c).kind !== 'open')
+  if (r.channels && !shown.length && !r.error) return null
+  const network = d.discovery?.network
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle className="flex items-center gap-2"><LifeBuoy className="size-4" /> Deposits to recover</CardTitle>
+        <button className="inline-flex items-center gap-1 font-mono text-[11px] text-muted-foreground hover:text-foreground" onClick={() => void developer.loadRecovery()} disabled={r.loading}>
+          <RefreshCw className={cn('size-3.5', r.loading && 'animate-spin')} /> {r.checkedAt ? `checked ${ago(r.checkedAt)}` : 'check'}
+        </button>
+      </CardHeader>
+      <CardContent className="space-y-3">
+        <p className="max-w-2xl text-sm text-muted-foreground">
+          Channels your wallet funded that still hold money, read from the chain. If a gateway never closes one, you can get it back yourself:
+          start the refund, wait out the channel's waiting period, then withdraw. Both steps are signed in your wallet; the gateway is not involved.
+        </p>
+        {r.error && <p className="text-sm text-danger">{r.error}</p>}
+        {!r.channels && r.loading && <div className="flex justify-center py-6 text-muted-foreground"><Loader2 className="animate-spin" /></div>}
+        {shown.length > 0 && (
+          <div className="-mx-5 overflow-x-auto px-5">
+            <table className="w-full min-w-[560px] text-sm [&_td]:px-2 [&_td:first-child]:pl-0 [&_td:last-child]:pr-0 [&_th]:px-2 [&_th:first-child]:pl-0 [&_th:last-child]:pr-0">
+              <thead>
+                <tr className="font-mono text-[10px] text-muted-foreground">
+                  <th className="pb-2 text-left font-normal">channel</th>
+                  <th className="pb-2 text-right font-normal">holds (XLM)</th>
+                  <th className="pb-2 text-left font-normal">gateway</th>
+                  <th className="pb-2 text-left font-normal">refund</th>
+                  <th className="pb-2"><span className="sr-only">actions</span></th>
+                </tr>
+              </thead>
+              <tbody>
+                {shown.map((c) => <RecoveryRow key={c.channel} c={c} network={network} known={!o ? null : knownOpen.has(c.channel) ? 'open' : knownClosed.has(c.channel) ? 'closed' : 'unknown'} />)}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </CardContent>
+    </Card>
+  )
+}
+
 function Gate() {
   const d = useDeveloper()
   const offline = d.gateway === 'offline'
@@ -344,6 +441,7 @@ export default function Dashboard() {
         ) : (
           <Gate />
         )}
+        <Recovery o={o} />
       </main>
     </div>
   )

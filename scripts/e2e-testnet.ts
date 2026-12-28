@@ -4,8 +4,10 @@
  * official OpenAI SDK (2 streamed, 1 not), close, and assert the result on-chain.
  * Then a second channel that is opened and closed without a request: the zero
  * commitment given at open must settle it with the whole deposit refunded.
- * Last, a channel against the gateway in dishonest mode (over-reporting by 25%):
+ * Then a channel against the gateway in dishonest mode (over-reporting by 25%):
  * the client must refuse to sign, and the close must settle only the honest amount.
+ * Last, a channel the gateway never hears of: the funder recovers it alone, with
+ * close_start, the refund waiting period (1 ledger here), then refund.
  * Needs `pnpm testnet:setup` first. The gateway runs in-process with the real
  * Stellar channel adapter; only the model is mocked.
  */
@@ -17,7 +19,7 @@ import { Address, Keypair, rpc, scValToNative, Contract, TransactionBuilder, Acc
 import { getChannelState } from '@stellar/mpp/channel/server'
 import { ConfigSchema, DEFAULT_MODELS, MockBackend, StellarChannelAdapter, Store, createApp, createLogger } from '@meter/gateway'
 import { NETWORK_PASSPHRASE, fromBaseUnits, loadTokenizer } from '@meter/protocol'
-import { DEFAULT_RPC, MeterClient, OverReportError, stellarChannelOpener, withRetry, type Settled } from '@meter/sdk'
+import { DEFAULT_RPC, MeterClient, OverReportError, readChannel, refundState, startRefund, stellarChannelOpener, withRetry, withdrawRefund, type Settled } from '@meter/sdk'
 import { explorer, readEnv } from './env'
 
 await loadTokenizer()
@@ -128,6 +130,22 @@ settings.overreportPct = 0
 const refusal = caught.find((e): e is OverReportError => e instanceof OverReportError)
 console.log(`liar    ${explorer('tx', liarSettled.txHash ?? 'none')} (gateway claimed ${refusal?.claimed.tokens} tokens, client counted ${refusal?.counted.tokens})`)
 const liarClosed = await getChannelState({ channel: lv.channel, network: cfg.NETWORK, rpcUrl })
+
+// Gateway gone: a channel nobody will close. The funder starts the refund, waits it out, withdraws.
+const discovery = await (await inproc(`${GW}/.well-known/meter`)).json()
+const orphan = await stellarChannelOpener({ funder: agent, network: cfg.NETWORK, rpcUrl, refundWaitingPeriod: 1 }).open({
+  deposit: 10_000_000n, recipient: cfg.GATEWAY_PUBLIC_KEY!, token: cfg.TOKEN_CONTRACT, commitmentKey: Keypair.random().publicKey(), discovery,
+})
+const before = refundState(await readChannel(orphan.channel, cfg.NETWORK, { rpcUrl }))
+const started = await startRefund(orphan.channel, agent, cfg.NETWORK, { rpcUrl })
+let ready = false
+for (let i = 0; i < 30 && !ready; i++) {
+  ready = refundState(await readChannel(orphan.channel, cfg.NETWORK, { rpcUrl })).kind === 'ready'
+  if (!ready) await new Promise((r) => setTimeout(r, 2000))
+}
+const withdrawn = await withdrawRefund(orphan.channel, agent, cfg.NETWORK, { rpcUrl })
+const orphanAfter = await readChannel(orphan.channel, cfg.NETWORK, { rpcUrl })
+console.log(`orphan  ${explorer('tx', started.hash)} close_start · ${explorer('tx', withdrawn.hash)} refund`)
 const checks: [string, boolean][] = [
   ['no client errors on the honest channels', errors.length === 0],
   ['paid = U (every answer fully signed)', settled.paid === l.U],
@@ -138,6 +156,7 @@ const checks: [string, boolean][] = [
   ['unused channel closes on-chain', idleSettled.txHash !== null],
   ['unused channel pays 0 and refunds the whole deposit', idleSettled.paid === 0n && idleSettled.refunded === IDLE_DEPOSIT && idleClosed.balance === 0n],
   ['dishonest gateway: client refused to sign the over-report', refusal !== undefined],
+  ['funder recovers a channel the gateway never closes (close_start, wait, refund)', before.kind === 'open' && ready && orphanAfter.balance === 0n],
   ['dishonest gateway: close settled only what the client signed', liarSettled.txHash !== null && liarSettled.paid === lv.S && liarSettled.refunded === LIAR_DEPOSIT - lv.S && liarClosed.balance === 0n],
 ]
 for (const [name, ok] of checks) console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}`)

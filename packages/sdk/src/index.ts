@@ -4,3 +4,4 @@ export { devChannelOpener, type ChannelOpener, type OpenChannelParams, type Open
 export * from './errors'
 export { stellarChannelOpener, uploadWasm, submitOp, withRetry, friendbot, keypairSigner, DEFAULT_RPC, type StellarOpenerOptions, type TxSigner } from './stellar'
 export { normalizeGatewayUrl, isGatewayCompletions } from './url'
+export { readChannel, findFundedChannels, findDepositedContracts, startRefund, withdrawRefund, refundState, DEFAULT_HORIZON, LEDGER_SECONDS, type ChannelOnChain, type RefundState } from './recovery'

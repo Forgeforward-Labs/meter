@@ -174,6 +174,6 @@ In the console, pick an **agent** (Assistant, Coder, Tutor, Stellar guide: each 
 - `CHANNEL_MODE=local` simulates the channel contract in-process. It enforces the same close rules but nothing goes on-chain.
 - The one-way-channel contract is experimental and unaudited; the Stellar channel spec is a draft. Testnet only.
 - Non-streaming requests stop at the credit window, because the client cannot sign mid-response.
-- A client that doesn't send the zero commitment at open (anything not using this SDK) and spends nothing gets no close transaction, so its deposit stays in the contract until the funder reclaims it through the contract's refund path. The dashboard marks these "nothing signed".
+- A client that doesn't send the zero commitment at open (anything not using this SDK) and spends nothing gets no close transaction, so its deposit stays in the contract until the funder reclaims it through the contract's refund path. The dashboard marks these "nothing signed", and its **Deposits to recover** panel (read from the chain, so it works when the gateway has lost the channel or is offline) starts the refund and withdraws it once the waiting period passes.
 
 See [docs/protocol.md](docs/protocol.md) for the protocol and which test proves each guarantee.

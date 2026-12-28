@@ -7,6 +7,7 @@ import { StellarChannelAdapter } from './channel/stellar'
 import { detectOllamaModels, loadConfig, loadModels } from './config'
 import { loadTokenizer } from '@meter/protocol'
 import { createLogger } from './logger'
+import { checkStorage } from './storage'
 import { Store } from './store'
 
 await loadTokenizer()
@@ -18,6 +19,12 @@ if (!cfg.MODELS && !cfg.OLLAMA_MODELS) {
   if (found.length) cfg.OLLAMA_MODELS = found.join(',')
 }
 const models = loadModels(cfg)
+const storage = checkStorage(cfg.DB_PATH)
+if (storage.durable === false) {
+  const msg = 'DATABASE WILL NOT SURVIVE A RESTART: open sessions and their signatures will be lost, and those deposits can only come back through the funder refund path'
+  if (cfg.CHANNEL_MODE === 'stellar') log.error({ storage: storage.detail }, msg)
+  else log.warn({ storage: storage.detail }, msg)
+}
 const store = new Store(cfg.DB_PATH)
 store.setPrices(models.map((m) => ({ model: m.id, in1k: m.priceIn1k, out1k: m.priceOut1k, backend: m.backend ?? cfg.MODEL_BACKEND })))
 
@@ -28,7 +35,7 @@ const channels =
     : new LocalChannelAdapter(cfg.NETWORK)
 const { default: backend, ...backends } = createBackends(cfg)
 
-const { app, mgr } = createApp({ cfg, models, store, channels, backend, backends, log, payee })
+const { app, mgr } = createApp({ cfg, models, store, channels, backend, backends, log, payee, storage })
 
 const sweep = setInterval(() => {
   mgr.closeIdle(cfg.IDLE_CLOSE_MS).catch((e: unknown) => log.error({ err: (e as Error).message }, 'idle sweep failed'))
