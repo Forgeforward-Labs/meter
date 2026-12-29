@@ -166,7 +166,7 @@ For Claude on your own machine you can skip the key: run `ant auth login` (ant C
 
 `MODELS` (JSON) sets ids, prices and backends by hand. The credit window is sized by the most expensive model, and each request is charged at its own model's price. Billing always uses Meter's own token count, never the upstream's usage numbers.
 
-In the console, pick an **agent** (Assistant, Coder, Tutor, Stellar guide: each a system prompt and a preferred model), a **provider** (Ollama, OpenRouter, Claude or Demo; ones that are off are listed with how to turn them on), a **model** from that provider, and the **reply language**. The language is stated as a rule in the system prompt, which keeps small models such as qwen2.5:0.5b from drifting into Chinese. The system prompt is sent with every request, so it is metered as prompt tokens like the rest.
+In the console, pick an **agent** (Assistant, Coder, Tutor, Stellar guide: each a system prompt and a preferred model), a **provider** (Ollama, OpenRouter, Claude or Demo; only the ones the gateway has switched on are listed), a **model** from that provider, and the **reply language**. A first visit starts on the gateway's first OpenRouter model when it has one. The language is stated as a rule in the system prompt, which keeps small models such as qwen2.5:0.5b from drifting into Chinese. For the self-hosted 0.5B model, the Assistant and Stellar guide prompts include reference answers to their starter questions and the selected model's live price; questions you type yourself get the model's own answer. The system prompt is sent with every request, so it is metered as prompt tokens like the rest.
 
 ## What is mocked or unfinished
 

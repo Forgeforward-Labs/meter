@@ -107,6 +107,17 @@ function savePrefs(p: Prefs) {
 /** `ollama/qwen2.5:0.5b` → `qwen2.5:0.5b` */
 const modelName = (id: string) => id.replace(/^(ollama|openrouter|claude|demo)\//, '')
 
+/**
+ * A first visit starts on the gateway's first OpenRouter model, in the order of its
+ * OPENROUTER_MODELS, when it offers one: a hosted model answers open questions far more
+ * steadily than a small self-hosted one. `openrouter/free` routes to a different model
+ * each time, so it is a last resort. Without OpenRouter, the gateway's first model.
+ */
+function firstChoice(ids: string[]): string {
+  const hosted = ids.filter((id) => id.startsWith('openrouter/'))
+  return hosted.find((id) => id !== 'openrouter/openrouter/free') ?? hosted[0] ?? ids[0]!
+}
+
 const agentById = (id: string) => AGENTS.find((a) => a.id === id) ?? AGENTS[0]!
 
 const initial: State = {
@@ -165,7 +176,7 @@ class MeterStore {
       if (attempt !== this.connecting) return // switched gateways meanwhile
       const ids = d.models.map((m) => m.id)
       const saved = prefs().model
-      const model = saved && ids.includes(saved) ? saved : preferredModel(agentById(this.state.agent), ids, ids[0]!)
+      const model = saved && ids.includes(saved) ? saved : preferredModel(agentById(this.state.agent), ids, firstChoice(ids))
       this.set({ gateway: 'online', discovery: d, mode: d.channelMode, models: d.models, backend: d.backend ?? '', W: BigInt(d.window), K: d.meterInterval })
       this.selectModel(model)
       void this.refreshBalance()

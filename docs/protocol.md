@@ -22,7 +22,7 @@ The signed message is the XDR of the `ScVal` map that `prepare_commitment(amount
 { amount: i128, channel: Address, domain: Symbol("chancmmt"), network: sha256(passphrase) }
 ```
 
-It binds the channel, network and amount, so a commitment cannot be replayed elsewhere. Both sides compute it locally (`packages/protocol/src/commitment.ts`); in stellar mode the gateway also simulates `prepare_commitment` and rejects any difference.
+It binds the channel, network and amount, so a commitment cannot be replayed elsewhere. Both sides compute it locally (`packages/protocol/src/commitment.ts`); in stellar mode the gateway also simulates `prepare_commitment` and rejects any difference. For a channel running the configured `CHANNEL_WASM_HASH`, whose bytes that code fixes, one matching simulation is enough and later commitments use the local bytes, so metering puts no load on the RPC; a channel running any other contract is simulated on every commitment.
 
 ## Flow
 
