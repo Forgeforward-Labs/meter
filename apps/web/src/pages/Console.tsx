@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
-import { ArrowLeft, ArrowUp, ChevronDown, ExternalLink, LayoutDashboard, Loader2, LogOut, RotateCcw, Server, ShieldAlert, ShieldCheck, Wallet } from 'lucide-react'
+import { ArrowLeft, ArrowUp, ChevronDown, Receipt, ExternalLink, LayoutDashboard, Loader2, LogOut, RotateCcw, Server, ShieldAlert, ShieldCheck, Wallet } from 'lucide-react'
 import { TOLERANCE_MIN_TOKENS, TOLERANCE_PCT } from '@meter/protocol'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
@@ -11,6 +11,7 @@ import { Markdown } from '@/components/Markdown'
 import { explorerUrl, meter, providerOf, useMeter, type Message, type LogKind } from '@/lib/meterStore'
 import { cn, fmtUnits, short } from '@/lib/utils'
 import { AGENTS, LANGUAGES } from '@/lib/agents'
+import { bill as makeBill, type BillLine } from '@/lib/bill'
 import { DEFAULT_GATEWAY_URL, isDefaultGateway } from '@/lib/gateway'
 
 const ease = [0.16, 1, 0.3, 1] as const
@@ -335,6 +336,73 @@ function EventLog() {
   )
 }
 
+const n = (x: number | bigint) => x.toLocaleString('en-US')
+
+function BillRow({ label, l }: { label: string; l: BillLine }) {
+  const rounded = l.exact !== l.cost.toString()
+  return (
+    <div className="grid grid-cols-[5.5rem_1fr_auto] items-baseline gap-x-3 py-1">
+      <span className="text-muted-foreground">{label}</span>
+      <span className="min-w-0">
+        {n(l.tokens)} tokens × {n(l.price1k)} ÷ 1,000 = {rounded ? <>{l.exact} → <span className="text-foreground">{n(l.cost)}</span></> : <span className="text-foreground">{n(l.cost)}</span>}
+        {l.own !== l.tokens && <span className="ml-2 text-primary">(you counted {n(l.own)})</span>}
+      </span>
+      <span className="tabular text-right text-foreground">{fmtUnits(l.cost, 7)} XLM</span>
+    </div>
+  )
+}
+
+/** The answer's bill, line by line, worked out from the gateway's prices and counts, next to the client's own count. */
+function AnswerBill({ m }: { m: Message }) {
+  const [open, setOpen] = useState(false)
+  if (!m.billing || (m.billing.gwPrompt === 0 && m.promptTokens === 0)) return null
+  const b = makeBill({ ...m.billing, ownPrompt: m.promptTokens, ownCompletion: m.completionTokens })
+  const live = m.status === 'streaming' || m.status === 'paused'
+  const extra = b.prompt.tokens - b.prompt.own + b.completion.tokens - b.completion.own
+  return (
+    <div className="mt-1.5 font-mono text-[11px]">
+      <button
+        type="button"
+        onClick={() => setOpen((o) => !o)}
+        aria-expanded={open}
+        className="inline-flex items-center gap-1.5 text-muted-foreground transition-colors hover:text-foreground"
+      >
+        <Receipt className="size-3.5" />
+        {open ? 'Hide the bill' : 'Bill'}
+        <span className={cn(b.verdict === 'over' ? 'text-danger' : b.verdict === 'within' ? 'text-primary' : 'text-signed')}>
+          {b.verdict === 'match' ? '· your count matches' : b.verdict === 'within' ? `· +${extra} within tolerance` : '· over-reported'}
+        </span>
+        <ChevronDown className={cn('size-3 transition-transform', open && 'rotate-180')} />
+      </button>
+      {open && (
+        <div className="mt-2 max-w-xl rounded-md border border-border bg-muted/30 px-3 py-2.5">
+          <p className="pb-1 text-[10px] text-muted-foreground">base units (1 XLM = 10,000,000) · price per 1,000 tokens · each line rounds up to a whole unit</p>
+          <BillRow label="prompt" l={b.prompt} />
+          <BillRow label="completion" l={b.completion} />
+          <div className="mt-1 grid grid-cols-[5.5rem_1fr_auto] items-baseline gap-x-3 border-t border-border/60 pt-1.5">
+            <span className="text-muted-foreground">total</span>
+            <span>{n(b.total)} base units{b.roundedUp !== '0' && <span className="text-muted-foreground"> (rounding added {b.roundedUp})</span>}</span>
+            <span className="tabular text-right font-medium text-primary">{fmtUnits(b.total, 7)} XLM</span>
+          </div>
+          <ul className="mt-2 space-y-0.5 text-muted-foreground">
+            <li>
+              Gateway's running total rose by {n(b.charged)}
+              {b.charged === b.total ? ', the same as this bill.' : live ? ' so far.' : `, ${n(b.charged - b.total)} different from this bill.`}
+            </li>
+            <li>
+              {b.verdict === 'match'
+                ? `Your client counted the same ${n(b.prompt.own)} prompt and ${n(b.completion.own)} completion tokens itself.`
+                : b.verdict === 'within'
+                  ? `Your client counted ${n(b.prompt.own)} + ${n(b.completion.own)} tokens (${fmtUnits(b.ownTotal, 7)} XLM) and signed the gateway's figure: within 2% or 8 tokens.`
+                  : `Your client counted ${n(b.prompt.own)} + ${n(b.completion.own)} tokens and refused to sign more.`}
+            </li>
+          </ul>
+        </div>
+      )}
+    </div>
+  )
+}
+
 function Bubble({ m }: { m: Message }) {
   if (m.role === 'user') {
     return (
@@ -359,6 +427,7 @@ function Bubble({ m }: { m: Message }) {
         <span className="text-primary">{fmtUnits(m.cost, 7)} XLM</span>
         {m.note && <Badge variant={m.status === 'paused' ? 'primary' : 'danger'}>{m.note}</Badge>}
       </div>
+      <AnswerBill m={m} />
     </motion.div>
   )
 }

@@ -14,6 +14,7 @@ import { Keypair } from '@stellar/stellar-sdk'
 import { FINISH_PAYMENT_REQUIRED, toBaseUnits, type Discovery, type ModelPrice } from '@meter/protocol'
 import { MeterClient, OverReportError, devChannelOpener, friendbot, stellarChannelOpener, type ChannelOpener, type TxSigner } from '@meter/sdk'
 import { randomHex } from './utils'
+import type { GatewayBilling } from './bill'
 import { AGENTS, defaultLanguage, languageReminder, preferredModel, systemPrompt } from './agents'
 import { assertWalletNetwork, connectWallet, disconnectWallet, rememberedWallet, walletError, walletSigner, xlmBalance, type ConnectedWallet } from './wallet'
 
@@ -42,6 +43,8 @@ export interface Message {
   /** model and agent that answered (assistant messages) */
   model?: string
   agent?: string
+  /** what the gateway reported for this answer, for the bill (assistant messages) */
+  billing?: GatewayBilling
 }
 export type LogKind = 'meter' | 'commit' | 'tx' | 'info' | 'warn'
 export interface LogEntry { id: string; at: number; kind: LogKind; text: string; href?: string }
@@ -140,6 +143,10 @@ class MeterStore {
   private client: MeterClient | null = null
   /** completion tokens of finished answers, by the client's count and by the gateway's */
   private audited = { own: 0, gateway: 0 }
+  /** the gateway's running total U at the end of the last answer */
+  private gatewayU = 0n
+  /** the answer now streaming, whose bill the next meter events update */
+  private billing: { id: string; startU: bigint } | null = null
   private ai: OpenAI | null = null
   private abort: AbortController | null = null
 
@@ -348,6 +355,12 @@ class MeterStore {
           const a = this.audited
           this.set({ audit: { own: a.own + own.completion, gateway: a.gateway + ev.tokens.completion, refused: null } })
           if (ev.final) this.audited = { own: a.own + own.completion, gateway: a.gateway + ev.tokens.completion }
+          const b = this.billing
+          const msg = b && this.state.messages.find((m) => m.id === b.id)
+          if (b && msg?.billing) {
+            this.patchMsg(b.id, { billing: { ...msg.billing, gwPrompt: ev.tokens.prompt, gwCompletion: ev.tokens.completion, gwCharged: BigInt(ev.u) - b.startU } })
+          }
+          if (ev.final) this.gatewayU = BigInt(ev.u)
           this.sync()
         },
         onCommit: (amount) => { this.log('commit', `Signed S = ${amount.toLocaleString()}`); this.sync() },
@@ -355,6 +368,10 @@ class MeterStore {
           if (e instanceof OverReportError) {
             const a = this.audited
             this.set({ audit: { own: a.own + e.counted.tokens, gateway: a.gateway + e.claimed.tokens, refused: { claimed: e.claimed.tokens, counted: e.counted.tokens } } })
+            // the refused claim never reaches onMeter: put it on this answer's bill
+            const b = this.billing
+            const msg = b && this.state.messages.find((m) => m.id === b.id)
+            if (b && msg?.billing) this.patchMsg(b.id, { billing: { ...msg.billing, gwCompletion: e.claimed.tokens, gwCharged: e.claimed.u - b.startU } })
             this.log('warn', `Gateway claimed ${e.claimed.tokens} tokens, client counted ${e.counted.tokens} · payment refused, closing`)
             return
           }
@@ -372,6 +389,7 @@ class MeterStore {
       })
       client.paying = this.state.paying
       this.audited = { own: 0, gateway: 0 }
+      this.gatewayU = 0n
       this.set({ audit: noAudit })
       this.log('info', `Deploying one-way-channel with ${depositXlm} XLM…`)
       const l = await client.openSession({ deposit })
@@ -406,7 +424,11 @@ class MeterStore {
       .map((m) => ({ role: m.role, content: m.text }))
     const userMsg: Message = { id: randomHex(8), role: 'user', text: prompt, status: 'done', promptTokens: 0, completionTokens: 0, cost: 0n }
     const id = randomHex(8)
-    const msg: Message = { id, role: 'assistant', text: '', status: 'streaming', promptTokens: 0, completionTokens: 0, cost: 0n, model: s.model, agent: s.agent }
+    const msg: Message = {
+      id, role: 'assistant', text: '', status: 'streaming', promptTokens: 0, completionTokens: 0, cost: 0n, model: s.model, agent: s.agent,
+      billing: { in1k: s.priceIn1k, out1k: s.priceOut1k, gwPrompt: 0, gwCompletion: 0, gwCharged: 0n },
+    }
+    this.billing = { id, startU: this.gatewayU }
     const system = { role: 'system' as const, content: systemPrompt(agentById(s.agent), s.language, { model: modelName(s.model), priceIn1k: s.priceIn1k, priceOut1k: s.priceOut1k }) }
     this.set((x) => ({ busy: true, messages: [...x.messages, userMsg, msg] }))
 

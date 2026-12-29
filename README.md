@@ -44,6 +44,7 @@ const ai = new OpenAI({ baseURL: meter.baseURL, apiKey: 'x', fetch: meter.fetch 
   - agent presets, a model picker grouped by provider, and a reply-language choice;
   - a gateway picker to switch to another gateway, locked while a channel is open;
   - an **Audit** panel with your token count next to the gateway's, and a banner with the refund and close transaction when the client catches an over-report;
+  - a **Bill** under every answer: prompt and completion tokens times the model's price, each rounded up to a whole base unit, the total, how much the gateway's running total actually rose, and whether your client counted the same tokens;
   - browser wallets (Freighter, xBull, Albedo, LOBSTR, Hana, Rabet) fund the channel and receive the refund.
 - **Developer dashboard (`#dashboard`):** wallet sign-in, balance with a testnet Friendbot button, spend per day and per model, channels with Close, and a CSV export.
 - **Operator dashboard (`#operator`):** opened with the admin token. XLM settled and still owed, the payee balance, earnings per day and per model, every session with Close and Close idle, models that can be paused or repriced, and the dishonest-demo switch.
