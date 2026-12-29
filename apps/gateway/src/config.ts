@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { NetworkId, assetContract, parseAsset, type AssetInfo } from '@meter/protocol'
+import { NetworkId, XLM, assetContract, parseAsset, type AssetInfo } from '@meter/protocol'
 
 const Int = (def: number) => z.coerce.number().int().positive().default(def)
 const Big = (def: string) => z.string().regex(/^\d+$/).default(def).transform((s) => BigInt(s))
@@ -16,14 +16,18 @@ const ConfigObject = z.object({
   AUTH_SECRET: Opt,
   /** bearer token for the operator dashboard (/v1/admin/*); unset = off */
   ADMIN_TOKEN: Opt.refine((s) => s === undefined || s.length >= 24, 'ADMIN_TOKEN must be at least 24 characters'),
-  /** what channels hold and prices are in: XLM (default), USDC (Circle's issuer on NETWORK) or CODE:ISSUER */
-  ASSET: z.string().default('XLM'),
+  /**
+   * What prices are set in: XLM, USDC (Circle's issuer on NETWORK) or CODE:ISSUER. Alone, it is
+   * also the only asset channels may hold. Unset: USDC when ASSETS lists it, else the first of
+   * ASSETS, else XLM.
+   */
+  ASSET: Opt,
   /** the asset's Stellar Asset Contract; derived from ASSET when unset, and must match it when set */
   TOKEN_CONTRACT: Opt,
   /**
-   * Every asset channels may hold, comma-separated, the pricing asset first (e.g. XLM,USDC).
-   * Model prices are in the first; the others are priced at a live rate from the Stellar
-   * exchange, fixed per session when it opens. Unset = only ASSET.
+   * Every asset channels may hold, comma-separated, in any order (e.g. XLM,USDC). Prices are in
+   * ASSET (by default USDC when listed, so bills are in dollars); the others are priced at a
+   * live rate from the Stellar exchange, fixed per session when it opens. Unset = only ASSET.
    */
   ASSETS: Opt,
   /** how often exchange rates are re-quoted */
@@ -90,14 +94,14 @@ export const ConfigSchema = ConfigObject.transform((c, ctx) => {
   let asset: AssetInfo
   let assets: AssetInfo[]
   try {
-    asset = parseAsset(c.ASSET, c.NETWORK)
+    const same = (a: AssetInfo, b: AssetInfo) => a.code === b.code && a.issuer === b.issuer
     const listed = c.ASSETS ? c.ASSETS.split(',').map((x) => x.trim()).filter(Boolean).map((x) => parseAsset(x, c.NETWORK)) : []
-    if (listed.length) {
-      if (c.ASSET !== 'XLM' && (listed[0]!.code !== asset.code || listed[0]!.issuer !== asset.issuer)) throw new Error('ASSETS must start with ASSET, the pricing asset')
-      asset = listed[0]!
-    }
-    assets = [asset]
-    for (const a of listed) if (!assets.some((b) => b.code === a.code && b.issuer === a.issuer)) assets.push(a)
+    const usdc = parseAsset('USDC', c.NETWORK)
+    // a stablecoin by default: bills are in dollars, and XLM is the one converted
+    asset = c.ASSET ? parseAsset(c.ASSET, c.NETWORK) : listed.find((a) => same(a, usdc)) ?? listed[0] ?? XLM
+    if (listed.length && !listed.some((a) => same(a, asset))) throw new Error(`ASSET ${asset.code} must be one of ASSETS`)
+    assets = [asset] // the pricing asset first
+    for (const a of listed) if (!assets.some((b) => same(a, b))) assets.push(a)
   } catch (e) {
     ctx.addIssue({ code: 'custom', path: ['ASSET'], message: (e as Error).message })
     return z.NEVER

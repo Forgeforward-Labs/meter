@@ -1,11 +1,13 @@
 /**
  * Live exchange rates for the assets a gateway accepts besides its pricing asset.
  *
- * Each rate is a real quote from the Stellar exchange (Horizon's strict-send paths): what
- * selling REF units of the accepted asset would bring in the pricing asset. So a session
- * paid in USDC is priced at what the gateway could turn that USDC into, never at a mid-market
- * figure it could not get. Quotes refresh in the background; a rate older than `maxAgeMs`
- * makes that asset unavailable until a new quote arrives, rather than pricing on stale data.
+ * Each rate comes from real quotes on the Stellar exchange (Horizon's strict-send paths), taken
+ * both ways: what selling REF units of the accepted asset brings in the pricing asset, and what
+ * selling REF units of the pricing asset brings in the accepted one. The rate used is the side
+ * that asks more of the accepted asset per pricing unit, so the gateway is never paid less than
+ * its price by either measure, and a lopsided book (testnet's XLM/USDC, where one side is
+ * thin junk offers) cannot make an asset look cheap. Quotes refresh in the background; a rate
+ * older than `maxAgeMs` makes that asset unavailable until a new quote arrives.
  */
 import { DEFAULT_HORIZON } from '@meter/sdk'
 import { isNative, toBaseUnits, type AssetInfo, type NetworkId, type Rate } from '@meter/protocol'
@@ -44,6 +46,24 @@ export async function quote(from: AssetInfo, to: AssetInfo, network: NetworkId, 
   return { num: toBaseUnits(String(REF_UNITS)).toString(), den: best.toString(), at: (opts.now ?? Date.now)() }
 }
 
+/** a/b > c/d for positive base-unit fractions, without floats */
+const greater = (x: Pick<Rate, 'num' | 'den'>, y: Pick<Rate, 'num' | 'den'>) => BigInt(x.num) * BigInt(y.den) > BigInt(y.num) * BigInt(x.den)
+
+/**
+ * The rate for paying in `asset` when prices are in `pricing`: base units of `asset` per base
+ * unit of `pricing` (num/den), the side less favourable to the funder. One side with no offers
+ * leaves the other; neither throws.
+ */
+export async function conservativeRate(asset: AssetInfo, pricing: AssetInfo, network: NetworkId, opts: Parameters<typeof quote>[3] = {}): Promise<Rate> {
+  const [sell, buy] = await Promise.allSettled([quote(asset, pricing, network, opts), quote(pricing, asset, network, opts)])
+  // selling the asset: num asset units sent, den pricing units received; buying it: invert
+  const sides: Rate[] = []
+  if (sell.status === 'fulfilled') sides.push(sell.value)
+  if (buy.status === 'fulfilled') sides.push({ num: buy.value.den, den: buy.value.num, at: buy.value.at })
+  if (!sides.length) throw (sell as PromiseRejectedResult).reason
+  return sides.reduce((a, b) => (greater(b, a) ? b : a))
+}
+
 export class LiveRates implements RateSource {
   private quotes = new Map<string, Rate>()
   private errors = new Map<string, string>()
@@ -70,7 +90,7 @@ export class LiveRates implements RateSource {
     await Promise.all(
       this.o.accepted.map(async (a) => {
         try {
-          const r = await quote(a, this.o.pricing, this.o.network, { ...(this.o.horizonUrl ? { horizonUrl: this.o.horizonUrl } : {}), ...(this.o.fetch ? { fetch: this.o.fetch } : {}), now: () => this.now() })
+          const r = await conservativeRate(a, this.o.pricing, this.o.network, { ...(this.o.horizonUrl ? { horizonUrl: this.o.horizonUrl } : {}), ...(this.o.fetch ? { fetch: this.o.fetch } : {}), now: () => this.now() })
           this.quotes.set(key(a), r)
           this.errors.delete(key(a))
         } catch (e) {

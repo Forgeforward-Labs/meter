@@ -1,15 +1,34 @@
 import { describe, expect, it } from 'vitest'
 import OpenAI from 'openai'
 import { convert, costOf, countPromptTokens, type Discovery } from '@meter/protocol'
-import { FixedRates, LiveRates, quote } from '../src/rates'
+import { FixedRates, LiveRates, conservativeRate, quote } from '../src/rates'
 import { GW, MODEL, makeClient, makeGateway } from './harness'
 
 // 1 XLM is worth 0.1 USDC: 10 USDC (1e8 base units) sell for 100 XLM (1e9)
 const RATE = { num: '100000000', den: '1000000000' }
-const twoAssets = (rates = new FixedRates({ USDC: RATE })) => makeGateway({ ASSETS: 'XLM,USDC', WINDOW_TOKENS: '256', METER_INTERVAL: '32' }, { rates })
+// priced in XLM on purpose (ASSET set): the override of the USDC default
+const twoAssets = (rates = new FixedRates({ USDC: RATE })) => makeGateway({ ASSETS: 'XLM,USDC', ASSET: 'XLM', WINDOW_TOKENS: '256', METER_INTERVAL: '32' }, { rates })
 const discover = async (gw: ReturnType<typeof makeGateway>) => (await (await gw.fetch(`${GW}/.well-known/meter`)).json()) as Discovery
 
 describe('several assets', () => {
+  it('prices in USDC by default when it is accepted, and converts XLM', async () => {
+    // 1 USDC buys 10 XLM: 10 XLM base units per USDC base unit
+    const gw = makeGateway({ ASSETS: 'XLM,USDC', WINDOW_TOKENS: '256', METER_INTERVAL: '32' }, { rates: new FixedRates({ XLM: { num: '10', den: '1' } }) })
+    expect(gw.cfg.ASSET.code).toBe('USDC')
+    const d = await discover(gw)
+    expect(d.asset?.code).toBe('USDC')
+    expect(d.token).toBe(d.assets![0]!.token)
+    const [usdc, xlm] = d.assets!
+    expect(usdc!.code).toBe('USDC')
+    expect(usdc!.models[0]!.priceOut1k).toBe('20000') // the configured price, in USDC base units
+    expect(xlm!.code).toBe('XLM')
+    expect(xlm!.models[0]!.priceOut1k).toBe('200000')
+    const l = await makeClient(gw, { guard: { budget: 100_000_000n, maxPriceOut1k: 500_000n, payees: [gw.payee] } }).openSession({ deposit: 100_000_000n, asset: 'XLM' })
+    expect(l.prices.get(MODEL)).toEqual({ in1k: 50_000n, out1k: 200_000n })
+    // the default pay-in is the pricing asset
+    expect((await makeClient(gw).openSession({ deposit: 10_000_000n })).asset).toBe('USDC')
+  })
+
   it('discovery lists each accepted asset with its prices, window and minimum in that asset', async () => {
     const d = await discover(twoAssets())
     expect(d.assets?.map((a) => a.code)).toEqual(['XLM', 'USDC'])
@@ -70,7 +89,7 @@ describe('several assets', () => {
 
   it('dashboards and stats never add amounts in different assets', async () => {
     const TOKEN = 'a'.repeat(32)
-    const gw = makeGateway({ ASSETS: 'XLM,USDC', WINDOW_TOKENS: '256', METER_INTERVAL: '32', ADMIN_TOKEN: TOKEN }, { rates: new FixedRates({ USDC: RATE }) })
+    const gw = makeGateway({ ASSETS: 'XLM,USDC', ASSET: 'XLM', WINDOW_TOKENS: '256', METER_INTERVAL: '32', ADMIN_TOKEN: TOKEN }, { rates: new FixedRates({ USDC: RATE }) })
     const ask = async (asset: string) => {
       const client = makeClient(gw)
       await client.openSession({ deposit: 10_000_000n, asset })
@@ -100,6 +119,22 @@ describe('several assets', () => {
 })
 
 describe('live rates', () => {
+  it('takes the side of the book less favourable to the funder', async () => {
+    // a lopsided book like testnet's: selling 10 XLM "gets" 14.26 USDC, but 10 USDC sell for 90.84 XLM
+    const book = (async (url: string) => {
+      const sellingXlm = String(url).includes('source_asset_type=native')
+      return new Response(JSON.stringify({ _embedded: { records: [{ destination_amount: sellingXlm ? '14.2634544' : '90.8386915' }] } }))
+    }) as unknown as typeof fetch
+    const usdc = { code: 'USDC', issuer: 'GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5' }
+    const r = await conservativeRate({ code: 'XLM' }, usdc, 'stellar:testnet', { fetch: book })
+    // XLM per USDC: 9.08 from buying XLM, not 0.70 from selling it
+    expect(r).toMatchObject({ num: '908386915', den: '100000000' })
+    expect(convert(20_000n, r)).toBe(181_678n)
+    // one side with no offers: the other still prices it
+    const oneSided = (async (url: string) => new Response(JSON.stringify({ _embedded: { records: String(url).includes('source_asset_type=native') ? [] : [{ destination_amount: '90.8386915' }] } }))) as unknown as typeof fetch
+    expect(await conservativeRate({ code: 'XLM' }, usdc, 'stellar:testnet', { fetch: oneSided })).toMatchObject({ num: '908386915', den: '100000000' })
+  })
+
   const horizon = (amount: string | null) =>
     (async () => new Response(JSON.stringify({ _embedded: { records: amount ? [{ destination_amount: '1.0' }, { destination_amount: amount }] : [] } }))) as unknown as typeof fetch
 

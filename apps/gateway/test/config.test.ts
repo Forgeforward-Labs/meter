@@ -103,4 +103,14 @@ describe('ASSET', () => {
     expect(ConfigSchema.parse({ TOKEN_CONTRACT: 'CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC' }).ASSET.code).toBe('XLM')
     expect(() => ConfigSchema.parse({ ASSET: 'DOGE' })).toThrow('CODE:ISSUER')
   })
+  it('with several assets, prices in USDC unless ASSET says otherwise; one asset alone needs no rate', () => {
+    const codes = (c: { ASSET: { code: string }; ASSETS: { code: string }[] }) => [c.ASSET.code, c.ASSETS.map((a) => a.code)]
+    expect(codes(ConfigSchema.parse({ ASSETS: 'XLM,USDC' }))).toEqual(['USDC', ['USDC', 'XLM']])
+    expect(codes(ConfigSchema.parse({ ASSETS: 'USDC,XLM' }))).toEqual(['USDC', ['USDC', 'XLM']])
+    expect(codes(ConfigSchema.parse({ ASSETS: 'XLM,USDC', ASSET: 'XLM' }))).toEqual(['XLM', ['XLM', 'USDC']])
+    expect(codes(ConfigSchema.parse({ ASSETS: 'XLM' }))).toEqual(['XLM', ['XLM']])
+    expect(codes(ConfigSchema.parse({ ASSET: 'USDC' }))).toEqual(['USDC', ['USDC']])
+    expect(ConfigSchema.parse({ ASSETS: 'XLM,USDC' }).TOKEN_CONTRACT).toBe('CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA')
+    expect(() => ConfigSchema.parse({ ASSETS: 'XLM,USDC', ASSET: 'EURC:GDHU6WRG4IEQXM5NZ4BMPKOXHW76MZM4Y2IEMFDVXBSDP6SJY4ITNPP2' })).toThrow('must be one of ASSETS')
+  })
 })
