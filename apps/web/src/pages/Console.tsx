@@ -8,7 +8,7 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Switch } from '@/components/ui/switch'
 import { Logo } from '@/sections/Nav'
 import { Markdown } from '@/components/Markdown'
-import { explorerUrl, meter, providerOf, useMeter, type Message, type LogKind } from '@/lib/meterStore'
+import { explorerUrl, meter, providerOf, useMeter, type Message, type LogKind, useUnit } from '@/lib/meterStore'
 import { cn, fmtUnits, short } from '@/lib/utils'
 import { AGENTS, LANGUAGES } from '@/lib/agents'
 import { bill as makeBill, type BillLine } from '@/lib/bill'
@@ -34,6 +34,7 @@ function Stat({ label, value, tone, sub }: { label: string; value: string; tone?
 }
 
 function MeterPanel() {
+  const unit = useUnit()
   const s = useMeter()
   const unpaid = s.U > s.S ? s.U - s.S : 0n
   const fill = s.W > 0n ? Math.min(1, Number((unpaid * 1000n) / s.W) / 1000) : 0
@@ -50,9 +51,9 @@ function MeterPanel() {
           <span className="text-sm text-muted-foreground">tokens</span>
         </div>
         <div className="grid grid-cols-2 gap-4">
-          <Stat label="consumed U" value={`${fmtUnits(s.U, 5)} XLM`} tone="primary" />
-          <Stat label="signed S" value={`${fmtUnits(s.S, 5)} XLM`} tone="signed" />
-          <Stat label="deposit left" value={`${fmtUnits(left, 4)} XLM`} />
+          <Stat label="consumed U" value={`${fmtUnits(s.U, 5)} ${unit}`} tone="primary" />
+          <Stat label="signed S" value={`${fmtUnits(s.S, 5)} ${unit}`} tone="signed" />
+          <Stat label="deposit left" value={`${fmtUnits(left, 4)} ${unit}`} />
           <Stat label="prompt · completion" value={`${s.promptTokens} · ${s.completionTokens}`} />
         </div>
         <div>
@@ -75,7 +76,7 @@ function MeterPanel() {
           <Switch checked={s.paying} onCheckedChange={meter.setPaying} label="Client signs commitments" />
         </label>
         <p className="font-mono text-[10px] leading-relaxed text-muted-foreground">
-          {fmtUnits(s.priceIn1k, 4)} XLM / 1k prompt · {fmtUnits(s.priceOut1k, 4)} XLM / 1k completion · meter every {s.K} tokens
+          {fmtUnits(s.priceIn1k, 4)} {unit} / 1k prompt · {fmtUnits(s.priceOut1k, 4)} {unit} / 1k completion · meter every {s.K} tokens
         </p>
       </CardContent>
     </Card>
@@ -87,6 +88,7 @@ function MeterPanel() {
  * count stays within tolerance; past it, it refuses, closes the channel and keeps the refund.
  */
 function AuditPanel() {
+  const unit = useUnit()
   const s = useMeter()
   const a = s.audit
   if (s.status === 'none' || s.status === 'opening') return null
@@ -109,7 +111,7 @@ function AuditPanel() {
             <p className="font-medium">Gateway over-reported by {(refused.claimed - refused.counted).toLocaleString()} tokens.</p>
             <p className="mt-1 text-[13px] leading-relaxed">
               {s.status === 'closed'
-                ? <>Payment refused, channel closed, {fmtUnits(s.refunded ?? 0n, 5)} XLM refunded.</>
+                ? <>Payment refused, channel closed, {fmtUnits(s.refunded ?? 0n, 5)} {unit} refunded.</>
                 : <>Payment refused. Closing the channel with the last honest commitment…</>}
             </p>
             {s.status === 'closed' && s.closeTx && (
@@ -132,6 +134,7 @@ function AuditPanel() {
 }
 
 function ChannelPanel() {
+  const unit = useUnit()
   const s = useMeter()
   const [deposit, setDeposit] = useState('5')
   const statusTone = s.status === 'open' ? 'signed' : s.status === 'closed' ? 'default' : 'primary'
@@ -139,8 +142,15 @@ function ChannelPanel() {
   const stellar = s.mode === 'stellar'
   const useWallet = stellar && s.funding === 'wallet' && !!s.wallet
   const wellFormed = /^\d+(\.\d{1,7})?$/.test(deposit.trim()) && Number(deposit) <= 10000
-  // keep 1.5 XLM in the wallet for the account reserve and fees
-  const cantAfford = useWallet && wellFormed && typeof s.wallet?.balance === 'bigint' && unitsOf(deposit) + 15_000_000n > s.wallet.balance
+  const native = unit === 'XLM'
+  const testnet = s.discovery?.network === 'stellar:testnet'
+  const heldAsset = s.wallet?.assetBalance ?? 0n
+  // XLM: keep 1.5 in the wallet for the account reserve and fees. USDC: the deposit must be
+  // held already on pubnet; on testnet the shortfall is bought with XLM when opening.
+  const cantAfford = useWallet && wellFormed && typeof s.wallet?.balance === 'bigint' && (native
+    ? unitsOf(deposit) + 15_000_000n > s.wallet.balance
+    : !testnet && unitsOf(deposit) > heldAsset)
+  const buys = useWallet && !native && testnet && wellFormed && unitsOf(deposit) > heldAsset
   const valid = wellFormed && unitsOf(deposit) >= min && s.gateway === 'online' && !cantAfford
 
   return (
@@ -171,10 +181,10 @@ function ChannelPanel() {
                     value={deposit}
                     onChange={(e) => setDeposit(e.target.value)}
                     className="tabular w-full bg-transparent px-3 py-2 font-mono text-sm outline-none"
-                    aria-label="Deposit in XLM"
+                    aria-label={`Deposit in ${unit}`}
                     aria-invalid={!valid}
                   />
-                  <span className="px-3 font-mono text-xs text-muted-foreground">XLM</span>
+                  <span className="px-3 font-mono text-xs text-muted-foreground">{unit}</span>
                 </div>
               </label>
               <Button type="submit" className="w-full" disabled={!valid || s.status === 'opening'}>
@@ -182,16 +192,21 @@ function ChannelPanel() {
               </Button>
               {cantAfford && (
                 <p className="font-mono text-[10px] text-danger">
-                  Not enough XLM: the wallet holds {fmtUnits(s.wallet!.balance as bigint, 2)} and keeps 1.5 for reserve and fees.
+                  {native
+                    ? <>Not enough XLM: the wallet holds {fmtUnits(s.wallet!.balance as bigint, 2)} and keeps 1.5 for reserve and fees.</>
+                    : <>Not enough {unit}: the wallet holds {fmtUnits(heldAsset, 2)}.</>}
                 </p>
               )}
               <p className="font-mono text-[10px] text-muted-foreground">
                 Transaction 1 of 2. Unused deposit is refunded on close.{' '}
                 {!stellar
-                  ? `Minimum ${fmtUnits(min, 1)} XLM.`
+                  ? `Minimum ${fmtUnits(min, 1)} ${unit}.`
                   : useWallet
                     ? 'Your wallet signs this deploy once; tokens are paid with a key held in this tab, so streaming needs no popups. The refund goes back to your wallet.'
-                    : 'A throwaway testnet wallet is created and funded by Friendbot.'}
+                    : native
+                      ? 'A throwaway testnet wallet is created and funded by Friendbot.'
+                      : `A throwaway testnet wallet is funded by Friendbot and buys the ${unit} deposit with XLM on the testnet exchange.`}
+                {buys && ` First your wallet signs one more transaction: it ${s.wallet?.assetBalance == null ? `adds a ${unit} trustline and ` : ''}buys ${fmtUnits(unitsOf(deposit) - heldAsset, 2)} ${unit} with XLM on the testnet exchange.`}
               </p>
             </motion.form>
           )}
@@ -199,7 +214,7 @@ function ChannelPanel() {
           {(s.status === 'open' || s.status === 'closing') && (
             <motion.div key="live" initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -8 }} transition={{ duration: 0.3, ease }} className="space-y-3">
               <Row k="contract" v={short(s.channel!, 6, 6)} href={stellar ? explorerUrl('contract', s.channel!) : undefined} />
-              <Row k="deposit D" v={`${fmtUnits(s.deposit, 2)} XLM`} />
+              <Row k="deposit D" v={`${fmtUnits(s.deposit, 2)} ${unit}`} />
               <Row k="deploy tx" v={short(s.deployTx!, 8, 6)} href={stellar ? explorerUrl('tx', s.deployTx!) : undefined} />
               <Row k="on-chain txs" v={`${s.txCount} of 2`} />
               <Button variant="outline" className="w-full" onClick={() => void meter.close()} disabled={s.busy || s.status === 'closing'}>
@@ -216,8 +231,8 @@ function ChannelPanel() {
                   <motion.div className="h-full bg-foreground/30" initial={{ width: 0 }} animate={{ width: `${pct(s.refunded ?? 0n, s.deposit)}%` }} transition={{ duration: 1, delay: 0.2, ease }} />
                 </div>
                 <div className="mt-3 grid grid-cols-2 gap-4">
-                  <Stat label="paid to gateway" value={`${fmtUnits(s.paid ?? 0n, 5)} XLM`} tone="signed" />
-                  <Stat label="refunded to you" value={`${fmtUnits(s.refunded ?? 0n, 5)} XLM`} />
+                  <Stat label="paid to gateway" value={`${fmtUnits(s.paid ?? 0n, 5)} ${unit}`} tone="signed" />
+                  <Stat label="refunded to you" value={`${fmtUnits(s.refunded ?? 0n, 5)} ${unit}`} />
                 </div>
               </div>
               <Row k="close tx" v={s.closeTx ? short(s.closeTx, 8, 6) : 'none (nothing signed)'} href={stellar && s.closeTx ? explorerUrl('tx', s.closeTx) : undefined} />
@@ -232,6 +247,7 @@ function ChannelPanel() {
 }
 
 function FundingPicker() {
+  const unit = useUnit()
   const s = useMeter()
   const w = s.wallet
   const opening = s.status === 'opening'
@@ -245,7 +261,10 @@ function FundingPicker() {
       </div>
     )
   }
-  const balance = w.balance === undefined ? '…' : w.balance === null ? 'not on testnet yet' : `${fmtUnits(w.balance, 2)} XLM`
+  const xlm = w.balance === undefined ? '…' : w.balance === null ? 'not on testnet yet' : `${fmtUnits(w.balance, 2)} XLM`
+  // a USDC gateway: show what the wallet holds of it too (none yet = it is bought on open)
+  const balance = unit === 'XLM' || w.balance == null ? xlm
+    : `${w.assetBalance == null ? 'no' : fmtUnits(w.assetBalance, 2)} ${unit} · ${xlm}`
   return (
     <div className="space-y-2">
       <div role="radiogroup" aria-label="Fund the channel from" className="grid grid-cols-2 gap-1 rounded-full border border-border bg-muted/40 p-1 font-mono text-[11px]">
@@ -341,6 +360,7 @@ function EventLog() {
 const n = (x: number | bigint) => x.toLocaleString('en-US')
 
 function BillRow({ label, l }: { label: string; l: BillLine }) {
+  const unit = useUnit()
   const rounded = l.exact !== l.cost.toString()
   return (
     <div className="grid grid-cols-[5.5rem_1fr_auto] items-baseline gap-x-3 py-1">
@@ -349,13 +369,14 @@ function BillRow({ label, l }: { label: string; l: BillLine }) {
         {n(l.tokens)} tokens × {n(l.price1k)} ÷ 1,000 = {rounded ? <>{l.exact} → <span className="text-foreground">{n(l.cost)}</span></> : <span className="text-foreground">{n(l.cost)}</span>}
         {l.own !== l.tokens && <span className="ml-2 text-primary">(you counted {n(l.own)})</span>}
       </span>
-      <span className="tabular text-right text-foreground">{fmtUnits(l.cost, 7)} XLM</span>
+      <span className="tabular text-right text-foreground">{fmtUnits(l.cost, 7)} {unit}</span>
     </div>
   )
 }
 
 /** The answer's bill, line by line, worked out from the gateway's prices and counts, next to the client's own count. */
 function AnswerBill({ m }: { m: Message }) {
+  const unit = useUnit()
   const [own, setOpen] = useState(false)
   const t = useTour()
   const open = own || t.billFor === m.id
@@ -389,13 +410,13 @@ function AnswerBill({ m }: { m: Message }) {
       </button>
       {open && (
         <div className="mt-2 max-w-xl rounded-md border border-border bg-muted/30 px-3 py-2.5">
-          <p className="pb-1 text-[10px] text-muted-foreground">base units (1 XLM = 10,000,000) · price per 1,000 tokens · each line rounds up to a whole unit</p>
+          <p className="pb-1 text-[10px] text-muted-foreground">base units (1 {unit} = 10,000,000) · price per 1,000 tokens · each line rounds up to a whole unit</p>
           <BillRow label="prompt" l={b.prompt} />
           <BillRow label="completion" l={b.completion} />
           <div className="mt-1 grid grid-cols-[5.5rem_1fr_auto] items-baseline gap-x-3 border-t border-border/60 pt-1.5">
             <span className="text-muted-foreground">total</span>
             <span>{n(b.total)} base units{b.roundedUp !== '0' && <span className="text-muted-foreground"> (rounding added {b.roundedUp})</span>}</span>
-            <span className="tabular text-right font-medium text-primary">{fmtUnits(b.total, 7)} XLM</span>
+            <span className="tabular text-right font-medium text-primary">{fmtUnits(b.total, 7)} {unit}</span>
           </div>
           <ul className="mt-2 space-y-0.5 text-muted-foreground">
             <li>
@@ -406,7 +427,7 @@ function AnswerBill({ m }: { m: Message }) {
               {b.verdict === 'match'
                 ? `Your client counted the same ${n(b.prompt.own)} prompt and ${n(b.completion.own)} completion tokens itself.`
                 : b.verdict === 'within'
-                  ? `Your client counted ${n(b.prompt.own)} + ${n(b.completion.own)} tokens (${fmtUnits(b.ownTotal, 7)} XLM) and signed the gateway's figure: within 2% or 8 tokens.`
+                  ? `Your client counted ${n(b.prompt.own)} + ${n(b.completion.own)} tokens (${fmtUnits(b.ownTotal, 7)} ${unit}) and signed the gateway's figure: within 2% or 8 tokens.`
                   : `Your client counted ${n(b.prompt.own)} + ${n(b.completion.own)} tokens and refused to sign more.`}
             </li>
           </ul>
@@ -417,6 +438,7 @@ function AnswerBill({ m }: { m: Message }) {
 }
 
 function Bubble({ m }: { m: Message }) {
+  const unit = useUnit()
   if (m.role === 'user') {
     return (
       <motion.div initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.35, ease }} className="flex justify-end">
@@ -437,7 +459,7 @@ function Bubble({ m }: { m: Message }) {
         {m.model && <><span title={m.model}>{AGENTS.find((a) => a.id === m.agent)?.name ?? 'Assistant'} · {modelLabel(m.model)}</span><span>·</span></>}
         <span>{m.completionTokens} tokens</span>
         <span>·</span>
-        <span className="text-primary">{fmtUnits(m.cost, 7)} XLM</span>
+        <span className="text-primary">{fmtUnits(m.cost, 7)} {unit}</span>
         {m.note && <Badge variant={m.status === 'paused' ? 'primary' : 'danger'}>{m.note}</Badge>}
       </div>
       <AnswerBill m={m} />
@@ -489,6 +511,7 @@ function Picker({ label, value, onChange, disabled, children }: { label: string;
 }
 
 function ChatSettings() {
+  const unit = useUnit()
   const s = useMeter()
   if (s.gateway !== 'online') return null
   const agent = AGENTS.find((a) => a.id === s.agent) ?? AGENTS[0]!
@@ -514,7 +537,7 @@ function ChatSettings() {
           {LANGUAGES.map((l) => <option key={l.id} value={l.id}>{l.label}</option>)}
         </Picker>
       </div>
-      <p className="mt-2 font-mono text-[10px] text-muted-foreground">{agent.blurb} · {fmtUnits(s.priceOut1k, 4)} XLM / 1k completion</p>
+      <p className="mt-2 font-mono text-[10px] text-muted-foreground">{agent.blurb} · {fmtUnits(s.priceOut1k, 4)} {unit} / 1k completion</p>
     </div>
   )
 }

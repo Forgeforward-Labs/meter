@@ -131,6 +131,21 @@ describe('full metered session', () => {
     expect(d.payee).toBe(gw.payee)
     expect(d.window).toBe(gw.settings.window.toString())
     expect(d.backend).toBe('mock')
+    expect(d.asset).toEqual({ code: 'XLM' })
+  })
+
+  it('a USDC gateway announces the asset and its contract, and meters the same way', async () => {
+    const gw = makeGateway({ ASSET: 'USDC' })
+    const d = await (await gw.fetch(`${GW}/.well-known/meter`)).json()
+    expect(d.asset).toEqual({ code: 'USDC', issuer: 'GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5' })
+    expect(d.token).toBe('CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA')
+    const client = makeClient(gw)
+    const l = await client.openSession({ deposit: D })
+    const stream = await openai(client).chat.completions.create({ model: MODEL, stream: true, messages: [{ role: 'user', content: 'hi' }] })
+    for await (const chunk of stream) void chunk
+    expect(l.S).toBeGreaterThan(0n)
+    const settled = await client.closeSession()
+    expect(settled.paid).toBe(l.S)
   })
 })
 

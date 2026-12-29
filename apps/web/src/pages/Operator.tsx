@@ -71,6 +71,7 @@ function CloseIdle() {
 
 function ModelRow({ m }: { m: OperatorModel }) {
   const s = useOperator()
+  const unit = s.overview?.asset?.code ?? 'XLM'
   const [pin, setIn] = useState(fromBaseUnits(big(m.priceIn1k)))
   const [pout, setOut] = useState(fromBaseUnits(big(m.priceOut1k)))
   // Follow the gateway when the prices change elsewhere (another tab, a reset).
@@ -102,8 +103,8 @@ function ModelRow({ m }: { m: OperatorModel }) {
       <td className="py-2.5 pr-3">
         <Switch checked={m.enabled} onCheckedChange={(v) => void operator.updateModel({ model: m.id, enabled: v })} label={`${m.enabled ? 'Pause' : 'Resume'} ${m.id}`} />
       </td>
-      <td className="py-2.5 pr-2 text-right">{input(pin, setIn, `${m.id} prompt price, XLM per 1k tokens`)}</td>
-      <td className="py-2.5 pr-3 text-right">{input(pout, setOut, `${m.id} completion price, XLM per 1k tokens`)}</td>
+      <td className="py-2.5 pr-2 text-right">{input(pin, setIn, `${m.id} prompt price, ${unit} per 1k tokens`)}</td>
+      <td className="py-2.5 pr-3 text-right">{input(pout, setOut, `${m.id} completion price, ${unit} per 1k tokens`)}</td>
       <td className="whitespace-nowrap py-2.5 text-right">
         <div className="flex items-center justify-end gap-1.5">
           {m.overridden && (
@@ -126,11 +127,12 @@ function ModelRow({ m }: { m: OperatorModel }) {
 }
 
 function ModelsCard({ o }: { o: OperatorOverview }) {
+  const unit = o.asset?.code ?? 'XLM'
   return (
     <Card>
       <CardHeader>
         <CardTitle>Models and prices</CardTitle>
-        <span className="font-mono text-[11px] text-muted-foreground">XLM per 1k tokens</span>
+        <span className="font-mono text-[11px] text-muted-foreground">{unit} per 1k tokens</span>
       </CardHeader>
       <CardContent>
         <div className="-mx-5 overflow-x-auto px-5">
@@ -156,6 +158,7 @@ function ModelsCard({ o }: { o: OperatorOverview }) {
 }
 
 function RevenueByModel({ o }: { o: OperatorOverview }) {
+  const unit = o.asset?.code ?? 'XLM'
   const total = o.byModel.reduce((s, m) => s + big(m.revenue), 0n)
   if (!o.byModel.length) return <p className="py-6 text-center text-sm text-muted-foreground">No requests yet.</p>
   return (
@@ -165,7 +168,7 @@ function RevenueByModel({ o }: { o: OperatorOverview }) {
           <th className="pb-2 text-left font-normal">model</th>
           <th className="pb-2 text-right font-normal">requests</th>
           <th className="pb-2 text-right font-normal">tokens</th>
-          <th className="pb-2 text-right font-normal">XLM</th>
+          <th className="pb-2 text-right font-normal">{unit}</th>
         </tr>
       </thead>
       <tbody>
@@ -331,13 +334,15 @@ function DishonestToggle({ o }: { o: OperatorOverview }) {
 }
 
 function GatewayCard({ o }: { o: OperatorOverview }) {
+  const unit = o.asset?.code ?? 'XLM'
   const now = useOperator().updatedAt ?? o.startedAt
   const rows: [string, React.ReactNode][] = [
     ['payee', o.channelMode === 'stellar'
       ? <a className="inline-flex items-center gap-1 hover:text-foreground" href={explorer(o.network, 'account', o.payee)} target="_blank" rel="noreferrer">{short(o.payee, 6, 6)} <ExternalLink className="size-3" /></a>
       : <span title={o.payee}>{short(o.payee, 6, 6)} (simulated)</span>],
     ['network', `${o.network} · ${o.channelMode} channels`],
-    ['credit window W', `${fmtUnits(big(o.window), 5)} XLM · ${o.windowTokens} tokens`],
+    ['billed in', o.asset?.issuer ? `${unit} · issuer ${short(o.asset.issuer, 4, 4)}` : 'XLM (native)'],
+    ['credit window W', `${fmtUnits(big(o.window), 5)} ${unit} · ${o.windowTokens} tokens`],
     ['idle close', `after ${duration(o.idleCloseMs)}`],
     ['up for', duration(now - o.startedAt)],
   ]
@@ -371,17 +376,18 @@ function GatewayCard({ o }: { o: OperatorOverview }) {
 
 function Overview({ o }: { o: OperatorOverview }) {
   const s = useOperator()
+  const unit = o.asset?.code ?? 'XLM'
   const t = o.totals
   const stellar = o.channelMode === 'stellar'
   const closed = t.sessions - t.openSessions
   return (
     <div className="space-y-4">
       <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
-        <Tile label="settled" value={fmtUnits(big(t.settled), 5)} unit="XLM" tone="signed" sub={`${closed} closed channel${closed === 1 ? '' : 's'} · ${t.transactions} on-chain txs`} />
+        <Tile label="settled" value={fmtUnits(big(t.settled), 5)} unit={unit} tone="signed" sub={`${closed} closed channel${closed === 1 ? '' : 's'} · ${t.transactions} on-chain txs`} />
         <Tile
           label="owed in open channels"
           value={fmtUnits(big(t.pending), 5)}
-          unit="XLM"
+          unit={unit}
           tone="primary"
           sub={<>signed, collected at close{big(t.unsigned) > 0n && <> · <span className="text-danger">{fmtUnits(big(t.unsigned), 5)} not yet signed</span></>}</>}
         >
@@ -391,11 +397,11 @@ function Overview({ o }: { o: OperatorOverview }) {
           <Tile
             label="payee balance"
             value={s.balance === undefined ? '…' : s.balance === null ? '0' : fmtUnits(s.balance, 2)}
-            unit="XLM"
-            sub={`${fmtUnits(big(t.openDeposits), 2)} XLM held in ${t.openSessions} open channel${t.openSessions === 1 ? '' : 's'}`}
+            unit={unit}
+            sub={`${fmtUnits(big(t.openDeposits), 2)} ${unit} held in ${t.openSessions} open channel${t.openSessions === 1 ? '' : 's'}`}
           />
         ) : (
-          <Tile label="open deposits" value={fmtUnits(big(t.openDeposits), 2)} unit="XLM" sub={`${t.openSessions} open channel${t.openSessions === 1 ? '' : 's'} · simulated chain`} />
+          <Tile label="open deposits" value={fmtUnits(big(t.openDeposits), 2)} unit={unit} sub={`${t.openSessions} open channel${t.openSessions === 1 ? '' : 's'} · simulated chain`} />
         )}
         <Tile label="tokens served" value={(t.promptTokens + t.completionTokens).toLocaleString()} sub={`${t.requests} requests · ${t.sessions} sessions · ${t.funders} wallet${t.funders === 1 ? '' : 's'}`} />
       </div>
@@ -406,7 +412,7 @@ function Overview({ o }: { o: OperatorOverview }) {
             <CardTitle>Earned per day</CardTitle>
             <span className="font-mono text-[11px] text-muted-foreground">consumed · UTC</span>
           </CardHeader>
-          <CardContent><DailyBars days={o.byDay.map((d) => ({ day: d.day, amount: d.revenue, tokens: d.tokens, requests: d.requests }))} noun="earned" /></CardContent>
+          <CardContent><DailyBars days={o.byDay.map((d) => ({ day: d.day, amount: d.revenue, tokens: d.tokens, requests: d.requests }))} noun="earned" unit={unit} /></CardContent>
         </Card>
         <Card>
           <CardHeader>

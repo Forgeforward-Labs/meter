@@ -15,7 +15,7 @@ export interface OperatorDeps {
   models: ModelRegistry
   /** backend name serving a model id */
   backendOf: (model: string) => string
-  base: Pick<OperatorOverview, 'payee' | 'network' | 'channelMode' | 'startedAt' | 'window' | 'windowTokens' | 'idleCloseMs' | 'overreportPct' | 'providers'>
+  base: Pick<OperatorOverview, 'payee' | 'network' | 'channelMode' | 'startedAt' | 'window' | 'windowTokens' | 'idleCloseMs' | 'overreportPct' | 'providers' | 'asset'>
 }
 
 const byBigDesc = <T>(key: (x: T) => bigint) => (a: T, b: T) => (key(b) > key(a) ? 1 : key(b) < key(a) ? -1 : 0)

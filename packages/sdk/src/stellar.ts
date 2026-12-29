@@ -46,7 +46,7 @@ export function keypairSigner(kp: Keypair): TxSigner {
 }
 
 // Checked by shape, not instanceof, so a Keypair from another stellar-sdk copy still works.
-const asSigner = (s: Keypair | TxSigner): TxSigner => (typeof s.publicKey === 'function' ? keypairSigner(s as Keypair) : (s as TxSigner))
+export const asSigner = (s: Keypair | TxSigner): TxSigner => (typeof s.publicKey === 'function' ? keypairSigner(s as Keypair) : (s as TxSigner))
 
 export interface Submitted {
   hash: string

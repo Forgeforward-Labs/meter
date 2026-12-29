@@ -22,12 +22,13 @@ const ai = new OpenAI({ baseURL: meter.baseURL, apiKey: 'x', fetch: meter.fetch 
 - **Persisted before acknowledged:** every commitment is stored in SQLite before the gateway confirms it, so a gateway that crashes mid-answer comes back with the session open at the last signed amount (`pnpm demo:crash` shows it on testnet).
 - **Closing:** a channel settles for the highest signed amount and the rest is refunded to the funder. Idle channels close on their own. The SDK signs a commitment for 0 when it opens, so a channel that is opened and closed without a request still settles on-chain with the whole deposit refunded.
 - **Two kinds of channel:** a simulated chain for development and tests, or the Stellar testnet (the contract is deployed, checked and closed on chain).
+- **XLM or USDC:** `ASSET=USDC` bills in Circle's USDC instead of XLM (or `ASSET=CODE:ISSUER` for another classic asset). The channel holds the asset through its Stellar Asset Contract, prices keep their base units (5,000 per 1k tokens = 0.0005 USDC), and the gateway adds its payee's trustline at startup. Discovery says which asset it is, and the console, dashboards and landing page label every amount with it. On testnet, a funder without USDC gets it in one transaction before the deploy: a trustline plus a path payment that buys the deposit with its own XLM on the testnet exchange, so the throwaway demo wallet needs no faucet.
 - **Models:** a built-in mock, Ollama, OpenRouter and any other OpenAI-compatible upstream. Several models are served at once, each with its own price.
 - **Developer sign-in:** a wallet signs a [SEP-10](https://github.com/stellar/stellar-protocol/blob/master/ecosystem/sep-0010.md) challenge (signed, never submitted, so nothing moves) and gets a token valid for an hour. A wallet only sees its own channels.
 - **Operator API:** off unless `ADMIN_TOKEN` is set. It reports revenue and sessions, closes one channel or all idle ones, and pauses models or changes prices. Price changes are stored and reach new sessions only.
 - **Dishonest-gateway demo:** a switch (`DISHONEST_OVERREPORT_PCT` or the operator dashboard, refused on pubnet) makes the gateway over-report and bill inflated token counts, to show the SDK refusing to pay. See [Dishonest gateway](docs/protocol.md#dishonest-gateway).
 - **Rate limits:** session opens and chat requests per client IP, chat requests per session, and requests in flight per session and across the gateway, which caps what an upstream model can bill. Over a limit the gateway answers 429 with `Retry-After`. Set `TRUST_PROXY=true` behind a reverse proxy, so the limits key on the address the proxy saw rather than an `X-Forwarded-For` the caller wrote. Settings are in `.env.example`.
-- **Discovery:** `/.well-known/meter` lists the payee, network, models and prices.
+- **Discovery:** `/.well-known/meter` lists the payee, network, asset, models and prices.
 
 ### SDK (`packages/sdk`)
 - **One wrapper for the OpenAI SDK:** `MeterClient` wraps its `fetch` and handles signing, the 402 retry and closing.
@@ -58,7 +59,7 @@ const ai = new OpenAI({ baseURL: meter.baseURL, apiKey: 'x', fetch: meter.fetch 
 
 ### How far each part is verified
 - **Tests:** protocol, SDK and gateway suites (`pnpm test`), with typecheck and lint.
-- **On testnet:** the end-to-end run (`pnpm e2e:testnet`, including the unused-channel refund and the dishonest gateway), the crash-recovery run (`pnpm demo:crash`), the headless agent, funding and refunds from a real browser wallet, the developer sign-in endpoints, and the operator API's "off" response.
+- **On testnet:** the end-to-end run (`pnpm e2e:testnet`, including the unused-channel refund and the dishonest gateway), a USDC channel (`pnpm e2e:usdc`), the crash-recovery run (`pnpm demo:crash`), the headless agent, funding and refunds from a real browser wallet, the developer sign-in endpoints, and the operator API's "off" response.
 - **Against a local gateway only:** both dashboards. Neither has been tried with a wallet extension signing in or with real testnet channels.
 
 Known limits are listed under [What is mocked or unfinished](#what-is-mocked-or-unfinished).
@@ -79,6 +80,7 @@ In the console, open a channel: with **Connect wallet** your own wallet signs th
 ```bash
 pnpm testnet:setup   # Friendbot-funds a gateway and an agent account, installs the pinned wasm, writes .env
 pnpm e2e:testnet     # deploy a channel with 2 XLM, 3 metered completions, close, check balances on-chain; then open and close an unused channel and check the full refund, then run a channel against the gateway in dishonest mode and check only the honest amount settles
+pnpm e2e:usdc        # the same with Circle's test USDC: throwaway payee and funder, the funder buys 2 USDC with Friendbot XLM, 2 metered completions, close, USDC balances checked on-chain
 pnpm demo:crash      # kill the gateway with SIGKILL mid-answer, restart it on the same database, carry on, close and check the payout
 ```
 
@@ -169,6 +171,14 @@ For Claude on your own machine you can skip the key: run `ant auth login` (ant C
 `MODELS` (JSON) sets ids, prices and backends by hand. The credit window is sized by the most expensive model, and each request is charged at its own model's price. Billing always uses Meter's own token count, never the upstream's usage numbers.
 
 In the console, pick an **agent** (Assistant, Coder, Tutor, Stellar guide: each a system prompt and a preferred model), a **provider** (Ollama, OpenRouter, Claude or Demo; only the ones the gateway has switched on are listed), a **model** from that provider, and the **reply language**. A first visit starts on the gateway's first OpenRouter model when it has one. The language is stated as a rule in the system prompt, which keeps small models such as qwen2.5:0.5b from drifting into Chinese. For the self-hosted 0.5B model, the Assistant and Stellar guide prompts include reference answers to their starter questions and the selected model's live price; questions you type yourself get the model's own answer. The system prompt is sent with every request, so it is metered as prompt tokens like the rest.
+
+A USDC run from Dec 29, 2026 (`pnpm e2e:usdc`, 170 tokens, 0.0003145 USDC paid, 1.9996855 USDC refunded):
+
+| | |
+|---|---|
+| Funder gets 2 USDC (trustline + path payment from XLM) | [2e60452a…](https://stellar.expert/explorer/testnet/tx/2e60452aa855993b77fb56f4fd6a3f87b6c3e815c4e4ece588ed79b56bab1383) |
+| Deploy with the USDC deposit | [800a9678…](https://stellar.expert/explorer/testnet/tx/800a967811a34bbbe94427b2f7f875a3a2d908df61aa3485d0a367b54bc5351f) |
+| Close and refund in USDC | [e03178d0…](https://stellar.expert/explorer/testnet/tx/e03178d0a72464e79f29d325678865d7e4663ec5f315f71d8b5f398fd5a9d21e) |
 
 ## What is mocked or unfinished
 

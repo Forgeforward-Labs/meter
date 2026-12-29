@@ -19,6 +19,7 @@
     "demo:agent": "tsx --env-file-if-exists=.env examples/agent.ts",
     "testnet:setup": "tsx scripts/testnet-setup.ts",
     "e2e:testnet": "tsx scripts/e2e-testnet.ts",
+    "e2e:usdc": "tsx scripts/e2e-usdc.ts",
     "demo:crash": "tsx scripts/crash-demo.ts"
   },
   "devDependencies": {

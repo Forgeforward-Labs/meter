@@ -283,11 +283,12 @@ export function useDeveloper(): DevState {
   return useSyncExternalStore(developer.subscribe, developer.get)
 }
 
-/** Usage as CSV, one row per session, for spreadsheets. Amounts in XLM, exact (no floats). */
-export function usageCsv(o: DeveloperOverview): string {
+/** Usage as CSV, one row per session, for spreadsheets. Amounts in the gateway's asset (XLM or USDC), exact (no floats). */
+export function usageCsv(o: DeveloperOverview, unit = 'XLM'): string {
+  const u = unit.toLowerCase()
   const xlm = (s: string | null) => (s === null ? '' : fromBaseUnits(BigInt(s)))
   const rows = [
-    ['session', 'channel', 'status', 'opened', 'last_activity', 'models', 'requests', 'prompt_tokens', 'completion_tokens', 'deposit_xlm', 'spent_xlm', 'paid_xlm', 'refunded_xlm', 'close_tx'],
+    ['session', 'channel', 'status', 'opened', 'last_activity', 'models', 'requests', 'prompt_tokens', 'completion_tokens', `deposit_${u}`, `spent_${u}`, `paid_${u}`, `refunded_${u}`, 'close_tx'],
     ...o.sessions.map((s) => [
       s.sessionId, s.channel, s.status, new Date(s.createdAt).toISOString(), new Date(s.lastActivityAt).toISOString(), s.models.join(' '),
       String(s.requests), String(s.promptTokens), String(s.completionTokens), xlm(s.deposit), xlm(s.consumed), xlm(s.paid), xlm(s.refunded), s.closeTx ?? '',

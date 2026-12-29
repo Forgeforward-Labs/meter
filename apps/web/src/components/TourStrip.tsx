@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
 import { Check, ExternalLink, Loader2, X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
-import { explorerUrl, useMeter } from '@/lib/meterStore'
+import { explorerUrl, unitOf, useMeter } from '@/lib/meterStore'
 import { STEPS, TOUR_QUESTION, tour, useTour, type StepId } from '@/lib/tour'
 import { cn, fmtUnits } from '@/lib/utils'
 
@@ -34,6 +34,8 @@ export function TourStrip() {
   if (!t.active) return null
 
   const stellar = s.mode === 'stellar'
+  const unit = unitOf(s)
+  const getsAsset = stellar && unit !== 'XLM' ? ` It first gets 2 test ${unit} with XLM on the testnet exchange (a funding transaction, not part of the session).` : ''
   const windowTokens = s.priceOut1k > 0n ? Number((s.W * 1000n) / s.priceOut1k) : 0
   const busy = s.busy || s.status === 'opening' || s.status === 'closing'
   const index = step ? STEPS.indexOf(step) : STEPS.length
@@ -46,9 +48,9 @@ export function TourStrip() {
     case 'open':
       title = 'Open a payment channel'
       body = stellar
-        ? <>Deposit 2 XLM into a one-way payment channel contract on Stellar testnet. {s.funding === 'wallet' && s.wallet ? 'Your wallet signs the deploy.' : 'A throwaway testnet wallet is funded for you, so there is nothing to set up.'} This is transaction 1.</>
-        : <>Deposit 2 XLM into a one-way payment channel (on this gateway's simulated chain). This is transaction 1.</>
-      action = { label: s.status === 'opening' ? s.opening ?? 'Opening…' : 'Open a 2 XLM channel', run: tour.open, disabled: busy || s.gateway !== 'online' }
+        ? <>Deposit 2 {unit} into a one-way payment channel contract on Stellar testnet. {s.funding === 'wallet' && s.wallet ? 'Your wallet signs the deploy.' : 'A throwaway testnet wallet is funded for you, so there is nothing to set up.'}{getsAsset} This is transaction 1.</>
+        : <>Deposit 2 {unit} into a one-way payment channel (on this gateway's simulated chain). This is transaction 1.</>
+      action = { label: s.status === 'opening' ? s.opening ?? 'Opening…' : `Open a 2 ${unit} channel`, run: tour.open, disabled: busy || s.gateway !== 'online' }
       break
     case 'ask':
       title = 'Ask a question'
@@ -90,7 +92,7 @@ export function TourStrip() {
       title = took !== null ? `Done in ${took} seconds` : 'Done'
       body = s.status === 'closed' ? (
         <>
-          Paid {fmtUnits(s.paid ?? 0n, 7)} XLM for every token you received, refunded {fmtUnits(s.refunded ?? 0n, 5)} XLM, with {s.txCount} on-chain transaction{s.txCount === 1 ? '' : 's'}.
+          Paid {fmtUnits(s.paid ?? 0n, 7)} {unit} for every token you received, refunded {fmtUnits(s.refunded ?? 0n, 5)} {unit}, with {s.txCount} on-chain transaction{s.txCount === 1 ? '' : 's'}.
           {stellar && s.closeTx && (
             <a className="ml-1.5 inline-flex items-center gap-1 font-mono text-[11px] underline-offset-4 hover:underline" href={explorerUrl('tx', s.closeTx)} target="_blank" rel="noreferrer">
               close transaction <ExternalLink className="size-3" />

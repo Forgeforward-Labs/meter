@@ -86,3 +86,21 @@ describe('model catalog', () => {
     expect(models).toEqual([{ id: 'a', priceIn1k: 1n, priceOut1k: 2n, backend: 'ollama', upstream: 'q' }])
   })
 })
+
+describe('ASSET', () => {
+  it('defaults to XLM and derives its contract', () => {
+    const cfg = ConfigSchema.parse({})
+    expect(cfg.ASSET).toEqual({ code: 'XLM' })
+    expect(cfg.TOKEN_CONTRACT).toBe('CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC')
+  })
+  it('USDC uses Circle\'s issuer and its contract on the network', () => {
+    const cfg = ConfigSchema.parse({ ASSET: 'USDC' })
+    expect(cfg.ASSET).toEqual({ code: 'USDC', issuer: 'GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5' })
+    expect(cfg.TOKEN_CONTRACT).toBe('CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA')
+  })
+  it('refuses a TOKEN_CONTRACT that is not the ASSET contract, and an unknown asset', () => {
+    expect(() => ConfigSchema.parse({ ASSET: 'USDC', TOKEN_CONTRACT: 'CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC' })).toThrow('not the USDC contract')
+    expect(ConfigSchema.parse({ TOKEN_CONTRACT: 'CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC' }).ASSET.code).toBe('XLM')
+    expect(() => ConfigSchema.parse({ ASSET: 'DOGE' })).toThrow('CODE:ISSUER')
+  })
+})

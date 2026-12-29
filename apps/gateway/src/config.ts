@@ -1,13 +1,11 @@
 import { z } from 'zod'
-import { NetworkId } from '@meter/protocol'
-
-const XLM_SAC_TESTNET = 'CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC'
+import { NetworkId, assetContract, parseAsset, type AssetInfo } from '@meter/protocol'
 
 const Int = (def: number) => z.coerce.number().int().positive().default(def)
 const Big = (def: string) => z.string().regex(/^\d+$/).default(def).transform((s) => BigInt(s))
 const Opt = z.string().optional().transform((s) => (s ? s : undefined))
 
-export const ConfigSchema = z.object({
+const ConfigObject = z.object({
   PORT: Int(8787),
   NETWORK: NetworkId.default('stellar:testnet'),
   RPC_URL: Opt,
@@ -18,7 +16,10 @@ export const ConfigSchema = z.object({
   AUTH_SECRET: Opt,
   /** bearer token for the operator dashboard (/v1/admin/*); unset = off */
   ADMIN_TOKEN: Opt.refine((s) => s === undefined || s.length >= 24, 'ADMIN_TOKEN must be at least 24 characters'),
-  TOKEN_CONTRACT: z.string().default(XLM_SAC_TESTNET),
+  /** what channels hold and prices are in: XLM (default), USDC (Circle's issuer on NETWORK) or CODE:ISSUER */
+  ASSET: z.string().default('XLM'),
+  /** the asset's Stellar Asset Contract; derived from ASSET when unset, and must match it when set */
+  TOKEN_CONTRACT: Opt,
   CHANNEL_WASM_HASH: Opt,
   WINDOW_TOKENS: Int(256),
   METER_INTERVAL: Int(32),
@@ -75,6 +76,22 @@ export const ConfigSchema = z.object({
   }),
 })
 
+export const ConfigSchema = ConfigObject.transform((c, ctx) => {
+  let asset: AssetInfo
+  try {
+    asset = parseAsset(c.ASSET, c.NETWORK)
+  } catch (e) {
+    ctx.addIssue({ code: 'custom', path: ['ASSET'], message: (e as Error).message })
+    return z.NEVER
+  }
+  const derived = assetContract(asset, c.NETWORK)
+  if (c.TOKEN_CONTRACT && c.TOKEN_CONTRACT !== derived) {
+    ctx.addIssue({ code: 'custom', path: ['TOKEN_CONTRACT'], message: `TOKEN_CONTRACT ${c.TOKEN_CONTRACT} is not the ${asset.code} contract on ${c.NETWORK} (${derived}); set ASSET instead` })
+    return z.NEVER
+  }
+  return { ...c, ASSET: asset, TOKEN_CONTRACT: derived }
+})
+
 export type Config = z.infer<typeof ConfigSchema>
 
 /** backend ids a model can route to; `default` is the single MODEL_BACKEND (mock or openai) */
@@ -93,15 +110,14 @@ export interface ModelConfig {
 /** OpenRouter's free models change often; override with OPENROUTER_MODELS. */
 export const DEFAULT_OPENROUTER_MODELS = ['liquid/lfm-3-1.7b:free', 'nvidia/nemotron-3.5-lightning:free', 'openrouter/free']
 export const DEFAULT_CLAUDE_MODELS = ['claude-opus-5-6']
-/** 0.0005 XLM / 1k prompt, 0.002 XLM / 1k completion */
+/** 0.0005 / 1k prompt, 0.002 / 1k completion, in the gateway's asset (XLM or USDC) */
 const DEFAULT_PRICE = { priceIn1k: 5_000n, priceOut1k: 20_000n }
-/** Claude costs more upstream: 0.005 XLM / 1k prompt, 0.02 XLM / 1k completion */
+/** Claude costs more upstream: 0.005 / 1k prompt, 0.02 / 1k completion */
 const CLAUDE_PRICE = { priceIn1k: 50_000n, priceOut1k: 200_000n }
 /** canned answers, always offered next to real models so the demo works offline */
 export const DEMO_MODEL: ModelConfig = { id: 'demo/meter-mock', ...DEFAULT_PRICE, backend: 'mock' }
 
 export const DEFAULT_MODELS: ModelConfig[] = [
-  // 0.0005 XLM / 1k prompt, 0.002 XLM / 1k completion
   { id: 'meter-chat-1', ...DEFAULT_PRICE, upstream: 'meta-llama/llama-3.1-8b-instruct' },
 ]
 

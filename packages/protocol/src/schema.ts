@@ -22,6 +22,8 @@ export const Discovery = z.object({
   network: NetworkId,
   token: z.string(),
   decimals: z.number().int(),
+  /** the asset `token` holds: XLM, or a classic asset such as USDC (absent from older gateways: XLM) */
+  asset: z.object({ code: z.string(), issuer: z.string().optional() }).optional(),
   models: z.array(ModelPrice).min(1),
   /** every provider the gateway knows, on or off, so clients can say how to enable one */
   providers: z.array(z.object({ id: z.string(), label: z.string(), enabled: z.boolean(), hint: z.string().optional() })).optional(),

@@ -28,10 +28,10 @@ function lastDays(points: DayPoint[], n: number): DayPoint[] {
 const label = (day: string) => new Date(`${day}T00:00:00Z`).toLocaleDateString(undefined, { month: 'short', day: 'numeric', timeZone: 'UTC' })
 
 /**
- * XLM per day as bars. One series, so one hue and no legend; hover or focus a bar for
+ * Amount per day (in the gateway's asset) as bars. One series, so one hue and no legend; hover or focus a bar for
  * its numbers, and a table carries the same data for screen readers.
  */
-export function DailyBars({ days: points, noun, n = 14 }: { days: DayPoint[]; noun: string; n?: number }) {
+export function DailyBars({ days: points, noun, n = 14, unit = 'XLM' }: { days: DayPoint[]; noun: string; n?: number; unit?: string }) {
   const days = useMemo(() => lastDays(points, n), [points, n])
   const max = days.reduce((m, d) => (big(d.amount) > m ? big(d.amount) : m), 0n)
   const total = days.reduce((s, d) => s + big(d.amount), 0n)
@@ -45,11 +45,11 @@ export function DailyBars({ days: points, noun, n = 14 }: { days: DayPoint[]; no
           <p className="font-mono text-[11px] text-muted-foreground">{h ? label(h.day) : `last ${n} days`}</p>
           <p className="tabular font-mono text-sm">
             {h
-              ? <>{fmtUnits(big(h.amount), 5)} XLM · {h.tokens.toLocaleString()} tokens · {h.requests} request{h.requests === 1 ? '' : 's'}</>
-              : <>{fmtUnits(total, 5)} XLM {noun}</>}
+              ? <>{fmtUnits(big(h.amount), 5)} {unit} · {h.tokens.toLocaleString()} tokens · {h.requests} request{h.requests === 1 ? '' : 's'}</>
+              : <>{fmtUnits(total, 5)} {unit} {noun}</>}
           </p>
         </div>
-        <p className="font-mono text-[10px] text-muted-foreground">max {fmtUnits(max, 5)} XLM / day</p>
+        <p className="font-mono text-[10px] text-muted-foreground">max {fmtUnits(max, 5)} {unit} / day</p>
       </div>
       <div className="relative h-36 border-b border-border" onMouseLeave={() => setHover(null)}>
         <div className="pointer-events-none absolute inset-x-0 top-0 border-t border-dashed border-border/60" />
@@ -65,7 +65,7 @@ export function DailyBars({ days: points, noun, n = 14 }: { days: DayPoint[]; no
                 onMouseEnter={() => setHover(i)}
                 onFocus={() => setHover(i)}
                 onBlur={() => setHover(null)}
-                aria-label={`${label(d.day)}: ${fmtUnits(v, 5)} XLM, ${d.tokens} tokens`}
+                aria-label={`${label(d.day)}: ${fmtUnits(v, 5)} ${unit}, ${d.tokens} tokens`}
                 className="group relative flex h-full flex-1 items-end outline-none"
               >
                 {hover === i && <span className="pointer-events-none absolute inset-0 rounded-sm bg-muted/60" />}
@@ -83,8 +83,8 @@ export function DailyBars({ days: points, noun, n = 14 }: { days: DayPoint[]; no
         <span>today</span>
       </div>
       <table className="sr-only">
-        <caption>XLM {noun} per day, last {n} days</caption>
-        <thead><tr><th>Day</th><th>XLM</th><th>Tokens</th><th>Requests</th></tr></thead>
+        <caption>{unit} {noun} per day, last {n} days</caption>
+        <thead><tr><th>Day</th><th>{unit}</th><th>Tokens</th><th>Requests</th></tr></thead>
         <tbody>{days.map((d) => <tr key={d.day}><td>{d.day}</td><td>{fmtUnits(big(d.amount), 7)}</td><td>{d.tokens}</td><td>{d.requests}</td></tr>)}</tbody>
       </table>
     </div>

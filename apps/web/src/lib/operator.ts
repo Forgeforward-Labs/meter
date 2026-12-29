@@ -4,7 +4,8 @@
  * the operator's actions. All money is bigint base units or decimal strings of them.
  */
 import { useSyncExternalStore } from 'react'
-import type { ModelUpdate, OperatorOverview } from '@meter/protocol'
+import { XLM, isNative, type ModelUpdate, type NetworkId, type OperatorOverview } from '@meter/protocol'
+import { assetHolding } from '@meter/sdk'
 import { gatewayUrl, subscribeGateway } from './gateway'
 import { xlmBalance } from './wallet'
 
@@ -12,7 +13,7 @@ export interface OpState {
   gatewayUrl: string
   token: string | null
   overview: OperatorOverview | null
-  /** payee XLM in base units; null = not on the network; undefined = not loaded */
+  /** payee balance in the gateway's asset (XLM or USDC), base units; null = not on the network; undefined = not loaded */
   balance?: bigint | null
   /** what is in progress, for button spinners */
   busy: null | 'connect' | 'refresh' | 'idle' | 'dishonest' | `close:${string}` | `model:${string}`
@@ -124,7 +125,14 @@ class OperatorStore {
     const o = this.state.overview
     if (!o || o.channelMode !== 'stellar') return
     try {
-      this.set({ balance: await xlmBalance(o.payee, o.network as Parameters<typeof xlmBalance>[1]) })
+      const network = o.network as NetworkId
+      const asset = o.asset ?? XLM
+      // the payee's balance in what it earns: XLM, or the asset (USDC) when the gateway bills in one
+      if (isNative(asset)) this.set({ balance: await xlmBalance(o.payee, network) })
+      else {
+        const h = await assetHolding(o.payee, asset, network)
+        this.set({ balance: h.exists ? h.balance : null })
+      }
     } catch {
       /* Horizon unreachable: keep what we had */
     }

@@ -29,7 +29,7 @@ export interface Agent {
 const METER_ANSWERS = `You run inside Meter, an OpenAI-compatible AI gateway on the Stellar testnet that charges per token. When the user asks one of these questions, or the same thing in other words, give this answer in your own words and keep every fact. Never contradict these facts. Reply with the answer only: do not start with "A:" or repeat the question.
 
 Q: How does the payment channel work?
-A: You deposit XLM once into a one-way payment channel, a small Soroban smart contract on Stellar (transaction 1). While an answer streams, your client counts the tokens it receives and signs an off-chain commitment for the running total, with no fee and no wait. The gateway never runs more than one credit window ahead of your last signature. When you close, one transaction pays the gateway the highest amount you signed and returns the rest of the deposit to you (transaction 2).
+A: You deposit once (in XLM or USDC, whichever the gateway bills in) into a one-way payment channel, a small Soroban smart contract on Stellar (transaction 1). While an answer streams, your client counts the tokens it receives and signs an off-chain commitment for the running total, with no fee and no wait. The gateway never runs more than one credit window ahead of your last signature. When you close, one transaction pays the gateway the highest amount you signed and returns the rest of the deposit to you (transaction 2).
 
 Q: Why build this on Stellar?
 A: Fees are a fraction of a cent and transactions settle in about 5 seconds, so opening and closing a channel is cheap and quick. Soroban contracts hold the deposit, so neither side has to trust the other: the gateway can only claim what you signed, and you can always get the rest back.
@@ -50,11 +50,13 @@ export interface PriceContext {
   model: string
   priceIn1k: bigint
   priceOut1k: bigint
+  /** XLM or USDC */
+  unit: string
 }
 
 function priceAnswer(p: PriceContext): string {
   return `Q: What does this cost per token?
-A: You are using ${p.model}. It costs ${fromBaseUnits(p.priceIn1k)} XLM per 1,000 prompt tokens and ${fromBaseUnits(p.priceOut1k)} XLM per 1,000 completion tokens. You pay only for the tokens actually used, and whatever is left of your deposit comes back when the channel closes.`
+A: You are using ${p.model}. It costs ${fromBaseUnits(p.priceIn1k)} ${p.unit} per 1,000 prompt tokens and ${fromBaseUnits(p.priceOut1k)} ${p.unit} per 1,000 completion tokens. You pay only for the tokens actually used, and whatever is left of your deposit comes back when the channel closes.`
 }
 
 export const AGENTS: Agent[] = [

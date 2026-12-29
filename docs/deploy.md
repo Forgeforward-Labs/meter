@@ -37,6 +37,7 @@ It reads `.env` for the keys (`pnpm demo` or `pnpm testnet:setup` makes them) an
 | `OLLAMA_MODELS` | `qwen2.5:0.5b` |
 | `OPENROUTER_API_KEY` | optional; set a spend limit on the key first |
 | `CHAT_MAX_ACTIVE` | `8` is plenty for a CPU model |
+| `ASSET` | optional: `USDC` to bill in Circle's test USDC instead of XLM. The gateway adds its payee's USDC trustline when it starts (0.5 XLM reserve). New channels must then hold USDC. Channels already open keep their XLM and still close normally, but the dashboards add base units without asking which asset they are, so switch when no channel is open, or on a new volume. |
 
 The Dockerfile already sets `PORT=8787`, `DB_PATH=/data/meter.db` and `TRUST_PROXY=true` (Railway's proxy adds the client address to `X-Forwarded-For`).
 

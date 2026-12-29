@@ -11,8 +11,8 @@
 import { useSyncExternalStore } from 'react'
 import OpenAI from 'openai'
 import { Keypair } from '@stellar/stellar-sdk'
-import { FINISH_PAYMENT_REQUIRED, toBaseUnits, type Discovery, type ModelPrice } from '@meter/protocol'
-import { MeterClient, OverReportError, devChannelOpener, friendbot, stellarChannelOpener, type ChannelOpener, type TxSigner } from '@meter/sdk'
+import { FINISH_PAYMENT_REQUIRED, assetOf, fromBaseUnits, isNative, toBaseUnits, type Discovery, type ModelPrice } from '@meter/protocol'
+import { MeterClient, OverReportError, acquireAsset, assetHolding, devChannelOpener, friendbot, stellarChannelOpener, type ChannelOpener, type TxSigner } from '@meter/sdk'
 import { randomHex } from './utils'
 import type { GatewayBilling } from './bill'
 import { AGENTS, defaultLanguage, languageReminder, preferredModel, systemPrompt } from './agents'
@@ -27,6 +27,14 @@ export type Funding = 'wallet' | 'demo'
 export interface WalletState extends ConnectedWallet {
   /** native XLM in base units; null = account not created yet; undefined = not loaded */
   balance?: bigint | null
+  /** the gateway's asset when it is not XLM (USDC): base units, null = no trustline yet */
+  assetBalance?: bigint | null
+}
+
+/** What the gateway bills in: XLM, or the code of a classic asset such as USDC. */
+export const unitOf = (s: Pick<State, 'discovery'>): string => assetOf(s.discovery).code
+export function useUnit(): string {
+  return unitOf(useMeter())
 }
 
 export type ChannelStatus = 'none' | 'opening' | 'open' | 'closing' | 'closed'
@@ -297,12 +305,18 @@ class MeterStore {
     const d = this.state.discovery
     if (!w || !d || d.channelMode !== 'stellar') return
     try {
-      const balance = await xlmBalance(w.address, d.network)
-      if (this.state.wallet?.address === w.address) this.set({ wallet: { ...w, balance } })
+      const asset = assetOf(d)
+      if (isNative(asset)) {
+        const balance = await xlmBalance(w.address, d.network)
+        if (this.state.wallet?.address === w.address) this.set({ wallet: { ...w, balance, assetBalance: undefined } })
+        return
+      }
+      const h = await assetHolding(w.address, asset, d.network)
+      if (this.state.wallet?.address === w.address) this.set({ wallet: { ...w, balance: h.exists ? h.xlm : null, assetBalance: h.trusted ? h.balance : null } })
     } catch { /* balance is informational */ }
   }
 
-  private async walletOpener(d: Discovery, w: WalletState): Promise<ChannelOpener> {
+  private async walletOpener(d: Discovery, w: WalletState, deposit: bigint): Promise<ChannelOpener> {
     this.set({ opening: 'Checking wallet network…', funder: w.address })
     await assertWalletNetwork(d.network)
     if ((await xlmBalance(w.address, d.network)) === null) {
@@ -311,9 +325,10 @@ class MeterStore {
       this.log('info', `Wallet account not on testnet yet · Friendbot`, explorerUrl('account', w.address))
       await friendbot(w.address)
     }
+    const signer = walletSigner(w.address, d.network)
+    await this.ensureAsset(d, signer, deposit, `Approve getting test ${assetOf(d).code} in your wallet…`)
     this.set({ opening: 'Approve the deploy in your wallet…' })
     this.log('info', `Waiting for ${w.walletId} to sign the channel deploy`)
-    const signer = walletSigner(w.address, d.network)
     const funder: TxSigner = {
       publicKey: signer.publicKey,
       signTransaction: async (txXdr, passphrase) => {
@@ -326,13 +341,31 @@ class MeterStore {
     return stellarChannelOpener({ funder, network: d.network, refundWaitingPeriod: 17_280 })
   }
 
-  private async makeOpener(d: Discovery): Promise<ChannelOpener> {
+  /**
+   * A gateway billing in USDC (or another classic asset): make sure the funder holds the
+   * deposit, adding the trustline and on testnet buying the rest with its XLM. One extra
+   * transaction before the deploy, and none when the wallet already holds enough.
+   */
+  private async ensureAsset(d: Discovery, signer: Keypair | TxSigner, deposit: bigint, prompt: string): Promise<void> {
+    const asset = assetOf(d)
+    if (isNative(asset)) return
+    const who = typeof signer.publicKey === 'function' ? signer.publicKey() : signer.publicKey
+    const h = await assetHolding(who, asset, d.network)
+    if (h.trusted && h.balance >= deposit) return
+    this.set({ opening: prompt })
+    this.log('info', h.trusted ? `Buying ${fromBaseUnits(deposit - h.balance)} test ${asset.code} with XLM on the testnet exchange` : `Adding a ${asset.code} trustline and buying ${fromBaseUnits(deposit - h.balance)} ${asset.code} with XLM`)
+    const r = await acquireAsset(signer, asset, deposit, d.network)
+    if (r.hash) this.log('tx', `Got ${fromBaseUnits(r.bought)} ${asset.code} · tx ${r.hash.slice(0, 10)}… (funding, not part of the session)`, explorerUrl('tx', r.hash))
+  }
+
+  private async makeOpener(d: Discovery, deposit: bigint): Promise<ChannelOpener> {
     if (d.channelMode === 'local') return devChannelOpener(this.state.gatewayUrl, fetch, this.state.wallet ? { funder: this.state.wallet.address } : {})
-    if (this.state.funding === 'wallet' && this.state.wallet) return this.walletOpener(d, this.state.wallet)
+    if (this.state.funding === 'wallet' && this.state.wallet) return this.walletOpener(d, this.state.wallet, deposit)
     const wallet = Keypair.random()
     this.set({ opening: 'Funding a throwaway testnet wallet…', funder: wallet.publicKey() })
     this.log('info', `Demo wallet ${wallet.publicKey().slice(0, 8)}… · Friendbot`, explorerUrl('account', wallet.publicKey()))
     await friendbot(wallet.publicKey())
+    await this.ensureAsset(d, wallet, deposit, `Getting test ${assetOf(d).code} for the throwaway wallet…`)
     this.set({ opening: 'Deploying channel with deposit…' })
     return stellarChannelOpener({ funder: wallet, network: d.network, refundWaitingPeriod: 17_280 })
   }
@@ -344,7 +377,7 @@ class MeterStore {
     try { deposit = toBaseUnits(depositXlm) } catch { return }
     this.set({ status: 'opening', deposit, opening: 'Preparing…' })
     try {
-      const opener = await this.makeOpener(d)
+      const opener = await this.makeOpener(d, deposit)
       const client = new MeterClient({
         gatewayUrl: this.state.gatewayUrl,
         opener,
@@ -391,7 +424,7 @@ class MeterStore {
       this.audited = { own: 0, gateway: 0 }
       this.gatewayU = 0n
       this.set({ audit: noAudit })
-      this.log('info', `Deploying one-way-channel with ${depositXlm} XLM…`)
+      this.log('info', `Deploying one-way-channel with ${depositXlm} ${unitOf(this.state)}…`)
       const l = await client.openSession({ deposit })
       this.client = client
       this.ai = new OpenAI({ baseURL: client.baseURL, apiKey: 'not-needed', fetch: client.fetch, dangerouslyAllowBrowser: true, maxRetries: 0 })
@@ -429,7 +462,7 @@ class MeterStore {
       billing: { in1k: s.priceIn1k, out1k: s.priceOut1k, gwPrompt: 0, gwCompletion: 0, gwCharged: 0n },
     }
     this.billing = { id, startU: this.gatewayU }
-    const system = { role: 'system' as const, content: systemPrompt(agentById(s.agent), s.language, { model: modelName(s.model), priceIn1k: s.priceIn1k, priceOut1k: s.priceOut1k }) }
+    const system = { role: 'system' as const, content: systemPrompt(agentById(s.agent), s.language, { model: modelName(s.model), priceIn1k: s.priceIn1k, priceOut1k: s.priceOut1k, unit: unitOf(s) }) }
     this.set((x) => ({ busy: true, messages: [...x.messages, userMsg, msg] }))
 
     const baseU = l.U

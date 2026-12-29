@@ -26,6 +26,7 @@ function useExampleTokens(enabled: boolean) {
 function useSession() {
   const stats = useGatewayStats()
   const latest = stats?.latest ?? null
+  const unit = stats?.unit ?? 'XLM'
   const example = useExampleTokens(!latest)
   if (stats && latest) {
     const closed = latest.status === 'closed'
@@ -42,6 +43,7 @@ function useSession() {
       txs: latest.transactions,
       simulated: stats.channelMode === 'local',
       total: null,
+      unit,
     }
   }
   const closed = example >= EXAMPLE.total
@@ -59,6 +61,7 @@ function useSession() {
     txs: closed ? 2 : 1,
     simulated: false,
     total: EXAMPLE.total,
+    unit,
   }
 }
 
@@ -99,10 +102,10 @@ export function SessionTape() {
           </p>
         </div>
         <dl className="grid grid-cols-2 gap-x-8 gap-y-4 sm:grid-cols-4">
-          <Figure label="Consumed U" value={`${fmtUnits(s.U, 5)} XLM`} className="text-primary" />
-          <Figure label="Signed S" value={`${fmtUnits(s.S, 5)} XLM`} className="text-signed" />
-          <Figure label="Unpaid U − S" value={`${fmtUnits(unpaid, 5)} XLM`} />
-          <Figure label="Window W" value={`${fmtUnits(s.W, 5)} XLM`} />
+          <Figure label="Consumed U" value={`${fmtUnits(s.U, 5)} ${s.unit}`} className="text-primary" />
+          <Figure label="Signed S" value={`${fmtUnits(s.S, 5)} ${s.unit}`} className="text-signed" />
+          <Figure label="Unpaid U − S" value={`${fmtUnits(unpaid, 5)} ${s.unit}`} />
+          <Figure label="Window W" value={`${fmtUnits(s.W, 5)} ${s.unit}`} />
         </dl>
       </div>
 

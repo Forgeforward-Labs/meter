@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { motion } from 'motion/react'
 import { ArrowLeft, Download, Droplets, ExternalLink, KeyRound, LifeBuoy, Loader2, LogOut, MessageSquare, RefreshCw, Wallet } from 'lucide-react'
-import type { DeveloperOverview, DeveloperSession } from '@meter/protocol'
+import { XLM, assetContract, assetOf, type Discovery, type DeveloperOverview, type DeveloperSession } from '@meter/protocol'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
@@ -47,6 +47,7 @@ function Tile({ label, value, unit, sub, tone, children }: { label: string; valu
 }
 
 function ModelTable({ o }: { o: DeveloperOverview }) {
+  const unit = assetOf(useDeveloper().discovery).code
   const total = o.byModel.reduce((s, m) => s + big(m.cost), 0n)
   if (!o.byModel.length) return <p className="py-6 text-center text-sm text-muted-foreground">No requests yet.</p>
   return (
@@ -56,7 +57,7 @@ function ModelTable({ o }: { o: DeveloperOverview }) {
           <th className="pb-2 text-left font-normal">model</th>
           <th className="pb-2 text-right font-normal">requests</th>
           <th className="pb-2 text-right font-normal">tokens</th>
-          <th className="pb-2 text-right font-normal">XLM</th>
+          <th className="pb-2 text-right font-normal">{unit}</th>
         </tr>
       </thead>
       <tbody>
@@ -183,8 +184,8 @@ function SessionsTable({ o }: { o: DeveloperOverview }) {
   )
 }
 
-function download(o: DeveloperOverview) {
-  const url = URL.createObjectURL(new Blob([usageCsv(o)], { type: 'text/csv' }))
+function download(o: DeveloperOverview, unit: string) {
+  const url = URL.createObjectURL(new Blob([usageCsv(o, unit)], { type: 'text/csv' }))
   const a = document.createElement('a')
   a.href = url
   a.download = `meter-usage-${o.account.slice(0, 8)}-${new Date().toISOString().slice(0, 10)}.csv`
@@ -194,6 +195,7 @@ function download(o: DeveloperOverview) {
 
 function Overview({ o }: { o: DeveloperOverview }) {
   const d = useDeveloper()
+  const unit = assetOf(d.discovery).code
   const testnet = o.network === 'stellar:testnet'
   const stellar = o.channelMode === 'stellar'
   const t = o.totals
@@ -212,10 +214,10 @@ function Overview({ o }: { o: DeveloperOverview }) {
             </Button>
           )}
         </Tile>
-        <Tile label="in open channels" value={fmtUnits(big(t.openRemaining), 4)} unit="XLM" sub={`${t.openSessions} open · deposit not yet consumed`} tone="signed">
+        <Tile label="in open channels" value={fmtUnits(big(t.openRemaining), 4)} unit={unit} sub={`${t.openSessions} open · deposit not yet consumed`} tone="signed">
           <Button href="#console" size="sm" className="h-8 px-3 text-xs"><MessageSquare /> Open a channel</Button>
         </Tile>
-        <Tile label="spent" value={fmtUnits(big(t.spent), 5)} unit="XLM" sub={`${t.requests} requests · ${t.sessions} sessions`} tone="primary" />
+        <Tile label="spent" value={fmtUnits(big(t.spent), 5)} unit={unit} sub={`${t.requests} requests · ${t.sessions} sessions`} tone="primary" />
         <Tile label="tokens" value={(t.promptTokens + t.completionTokens).toLocaleString()} sub={`${t.promptTokens.toLocaleString()} prompt · ${t.completionTokens.toLocaleString()} completion`} />
       </div>
 
@@ -225,7 +227,7 @@ function Overview({ o }: { o: DeveloperOverview }) {
             <CardTitle>Spend per day</CardTitle>
             <span className="font-mono text-[11px] text-muted-foreground">UTC</span>
           </CardHeader>
-          <CardContent><DailyBars days={o.byDay.map((d) => ({ day: d.day, amount: d.cost, tokens: d.tokens, requests: d.requests }))} noun="spent" /></CardContent>
+          <CardContent><DailyBars days={o.byDay.map((d) => ({ day: d.day, amount: d.cost, tokens: d.tokens, requests: d.requests }))} noun="spent" unit={unit} /></CardContent>
         </Card>
         <Card>
           <CardHeader>
@@ -240,8 +242,8 @@ function Overview({ o }: { o: DeveloperOverview }) {
         <CardHeader>
           <CardTitle>Channels{!stellar && <span className="ml-2 normal-case tracking-normal">· simulated chain</span>}</CardTitle>
           <div className="flex items-center gap-3 font-mono text-[11px] text-muted-foreground">
-            <span className="hidden sm:inline">settled {fmtUnits(big(t.settled), 5)} · refunded {fmtUnits(big(t.refunded), 4)} XLM</span>
-            <button className="inline-flex items-center gap-1 hover:text-foreground" onClick={() => download(o)} disabled={!o.sessions.length}>
+            <span className="hidden sm:inline">settled {fmtUnits(big(t.settled), 5)} · refunded {fmtUnits(big(t.refunded), 4)} {unit}</span>
+            <button className="inline-flex items-center gap-1 hover:text-foreground" onClick={() => download(o, unit)} disabled={!o.sessions.length}>
               <Download className="size-3.5" /> CSV
             </button>
           </div>
@@ -252,6 +254,14 @@ function Overview({ o }: { o: DeveloperOverview }) {
   )
 }
 
+/** What a channel holds: the gateway's asset, XLM, or (another token) just "units". */
+function channelUnit(token: string, d: Discovery | null): string {
+  if (!d) return ''
+  if (token === d.token) return assetOf(d).code
+  if (token === assetContract(XLM, d.network)) return 'XLM'
+  return 'units'
+}
+
 function duration(ledgers: number): string {
   const m = Math.ceil((ledgers * LEDGER_SECONDS) / 60)
   return m < 60 ? `~${m} min` : `~${Math.round(m / 6) / 10} h`
@@ -259,6 +269,7 @@ function duration(ledgers: number): string {
 
 function RecoveryRow({ c, network, known }: { c: ChannelOnChain; network: string | undefined; known: 'open' | 'closed' | 'unknown' | null }) {
   const d = useDeveloper()
+  const unit = channelUnit(c.token, d.discovery)
   const st = refundState(c)
   const busyRefund = d.busy === `refund:${c.channel}`
   const busyWithdraw = d.busy === `withdraw:${c.channel}`
@@ -269,7 +280,7 @@ function RecoveryRow({ c, network, known }: { c: ChannelOnChain; network: string
           {short(c.channel, 4, 4)} <ExternalLink className="size-3" />
         </a>
       </td>
-      <td className="tabular py-2.5 text-right font-mono text-xs">{fmtUnits(c.balance, 4)}</td>
+      <td className="tabular py-2.5 text-right font-mono text-xs">{fmtUnits(c.balance, 4)} {unit}</td>
       <td className="py-2.5 text-xs text-muted-foreground">
         {known === 'open' ? 'open on this gateway: close it above' : known === 'closed' ? 'gateway closed it without a signature' : known === 'unknown' ? 'not known to this gateway' : 'sign in to compare'}
       </td>
@@ -287,7 +298,7 @@ function RecoveryRow({ c, network, known }: { c: ChannelOnChain; network: string
         )}
         {st.kind === 'ready' && (
           <Button size="sm" className="h-8 px-3 text-xs" disabled={!!d.busy} onClick={() => void developer.withdraw(c.channel)}>
-            {busyWithdraw ? <><Loader2 className="animate-spin" /> Waiting for the wallet…</> : `Withdraw ${fmtUnits(c.balance, 2)} XLM`}
+            {busyWithdraw ? <><Loader2 className="animate-spin" /> Waiting for the wallet…</> : `Withdraw ${fmtUnits(c.balance, 2)} ${unit}`}
           </Button>
         )}
       </td>
@@ -331,7 +342,7 @@ function Recovery({ o }: { o: DeveloperOverview | null }) {
               <thead>
                 <tr className="font-mono text-[10px] text-muted-foreground">
                   <th className="pb-2 text-left font-normal">channel</th>
-                  <th className="pb-2 text-right font-normal">holds (XLM)</th>
+                  <th className="pb-2 text-right font-normal">holds</th>
                   <th className="pb-2 text-left font-normal">gateway</th>
                   <th className="pb-2 text-left font-normal">refund</th>
                   <th className="pb-2"><span className="sr-only">actions</span></th>

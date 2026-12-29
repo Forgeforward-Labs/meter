@@ -16,6 +16,7 @@
     "@anthropic-ai/sdk": "^1.25.0",
     "@hono/node-server": "^2.1.13",
     "@meter/protocol": "workspace:*",
+    "@meter/sdk": "workspace:*",
     "@stellar/mpp": "0.7.1",
     "@stellar/stellar-sdk": "^16.4.1",
     "better-sqlite3": "^13.2.0",
@@ -27,7 +28,6 @@
     "zod": "^4.4.3"
   },
   "devDependencies": {
-    "@meter/sdk": "workspace:*",
     "@types/better-sqlite3": "^7.6.13",
     "openai": "^7.82.1",
     "pino-pretty": "^13.0.0"

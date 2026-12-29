@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { assetOf, type Discovery } from '@meter/protocol'
 import { useGatewayUrl } from './gateway'
 
 /** GET /v1/stats: real totals from the gateway's database, and its most recent session. */
@@ -24,6 +25,8 @@ export interface GatewayStats {
   window: string
   /** tokens between signed commitments, from discovery */
   meterInterval: number
+  /** what the gateway bills in (XLM or USDC), from discovery */
+  unit: string
 }
 
 /** Polls the gateway; null while it is unreachable, so callers can fall back to an example. */
@@ -34,16 +37,16 @@ export function useGatewayStats(intervalMs = 2000): GatewayStats | null {
   useEffect(() => {
     const setStats = (stats: GatewayStats | null) => setEntry({ url, stats })
     let stop = false
-    let discovery: Pick<GatewayStats, 'window' | 'meterInterval'> | null = null
+    let discovery: Pick<GatewayStats, 'window' | 'meterInterval' | 'unit'> | null = null
     const tick = async () => {
       try {
         if (!discovery) {
-          const d = (await (await fetch(`${url}/.well-known/meter`)).json()) as Pick<GatewayStats, 'window' | 'meterInterval'>
-          discovery = { window: d.window, meterInterval: d.meterInterval }
+          const d = (await (await fetch(`${url}/.well-known/meter`)).json()) as Pick<Discovery, 'window' | 'meterInterval' | 'asset'>
+          discovery = { window: d.window, meterInterval: d.meterInterval, unit: assetOf(d).code }
         }
         const res = await fetch(`${url}/v1/stats`)
         if (!res.ok) throw new Error(String(res.status))
-        const s = (await res.json()) as Omit<GatewayStats, 'window' | 'meterInterval'>
+        const s = (await res.json()) as Omit<GatewayStats, 'window' | 'meterInterval' | 'unit'>
         if (!stop) setStats({ ...s, ...discovery })
       } catch {
         if (!stop) setStats(null)

@@ -65,6 +65,8 @@ export interface OperatorOverview {
   idleCloseMs: number
   /** dishonest-gateway demo: completion tokens are over-reported by this percentage; 0 = honest */
   overreportPct: number
+  /** what the gateway bills in: XLM or a classic asset such as USDC (absent from older gateways: XLM) */
+  asset?: { code: string; issuer?: string }
   totals: {
     sessions: number
     openSessions: number
