@@ -6,7 +6,7 @@ Three services: the **gateway** (Node, SQLite on a persistent disk), **Ollama** 
 |---|---|---|---|
 | gateway | `Dockerfile` (repo root) | yes, HTTPS | `/data` (the SQLite file with every signed commitment) |
 | ollama | `deploy/ollama/Dockerfile` (model built into the image) | no | not needed |
-| web | `vercel.json` (repo root) | yes | no |
+| web | `apps/web/vercel.json` | yes | no |
 
 Run **one** gateway instance. Sessions live in its SQLite file and in memory, so two replicas would each see half the sessions.
 
@@ -49,7 +49,7 @@ Check it: `https://<gateway>/.well-known/meter` should list `channelMode: "stell
 
 ## Web app on Vercel
 
-From the repo root, `vercel` (or import the repo in the dashboard). `vercel.json` installs the workspace, builds `@meter/web` and serves `apps/web/dist`. Set, for Production:
+Import the repo and set **Root Directory** to `apps/web`, keeping "Include files outside the root directory" on (the app imports `packages/sdk` and `packages/protocol` from source). Don't use the "Services" preset Vercel offers: it would also deploy the gateway as functions, which have no persistent disk. `apps/web/vercel.json` installs only the web app and the packages it uses, runs its build and serves `dist`; leave the dashboard's build overrides off. Set, for Production:
 
 | Variable | Value |
 |---|---|

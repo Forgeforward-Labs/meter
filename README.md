@@ -93,7 +93,7 @@ A run from Dec 23, 2026 (3 completions, 4395 base units consumed and paid, 1.999
 
 ## Host it
 
-The gateway and Ollama ship as Docker images (`Dockerfile`, `deploy/ollama/Dockerfile`, `docker-compose.yml` to try them together) and the web app deploys to Vercel with `vercel.json`. Railway, Fly and plain-VM steps, with every variable to set, are in [docs/deploy.md](docs/deploy.md).
+The gateway and Ollama ship as Docker images (`Dockerfile`, `deploy/ollama/Dockerfile`, `docker-compose.yml` to try them together) and the web app deploys to Vercel with `apps/web/vercel.json`. Railway, Fly and plain-VM steps, with every variable to set, are in [docs/deploy.md](docs/deploy.md).
 
 ## Run it locally
 
