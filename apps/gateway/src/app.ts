@@ -423,6 +423,8 @@ export function createApp(d: AppDeps) {
         }
         release()
         const ev = last!
+        // the upstream failed before any output: no answer and, with the prompt released, no charge
+        if (ev.finishReason === 'error' && !text) throw new MeterError('upstream_error', 'the model failed before answering; nothing was charged')
         c.header('x-meter-consumed', ev.u)
         c.header('x-meter-signed', ev.s)
         return c.json({

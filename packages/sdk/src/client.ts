@@ -289,7 +289,14 @@ export class MeterClient {
       }
       const payload = data.join('\n')
       if (event === METER_EVENT) {
-        this.onMeterEvent(MeterEvent.parse(JSON.parse(payload)), completion, ownU(completion), out1k, promptTokens)
+        const ev = MeterEvent.parse(JSON.parse(payload))
+        this.onMeterEvent(ev, completion, ownU(completion), out1k, promptTokens)
+        // The upstream failed before any output and the gateway released the prompt: follow it
+        // down (never below what is already signed), so the next request is counted from there.
+        if (ev.final && ev.finishReason === 'error' && completion === 0 && BigInt(ev.u) < l.U) {
+          l.U = BigInt(ev.u) > l.S ? BigInt(ev.u) : l.S
+          l.promptTokens -= promptTokens
+        }
         return
       }
       if (payload && payload !== '[DONE]') {

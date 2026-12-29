@@ -557,6 +557,11 @@ class MeterStore {
       if (finish === FINISH_PAYMENT_REQUIRED) {
         this.patchMsg(id, { ...done, status: 'aborted', note: 'finish_reason: payment_required' })
         this.log('warn', 'Stream aborted · payment_required')
+      } else if (finish === 'error') {
+        // the gateway releases the prompt when nothing arrived, and bills only what was sent otherwise
+        const note = text ? 'The model stopped with an error · billed for what arrived' : 'The model failed before answering · nothing charged'
+        this.patchMsg(id, { ...done, status: 'aborted', note })
+        this.log('warn', `${note} · try again or pick another model`)
       } else {
         this.patchMsg(id, { ...done, status: 'done', note: undefined })
       }

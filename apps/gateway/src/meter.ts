@@ -87,6 +87,8 @@ export async function* metered(
   let completion = 0
   let bucket = 0
   let finish = 'stop'
+  // prompt cost given back when the upstream fails before sending anything
+  let refunded = 0n
   // What the gateway reports and bills. Equal to `completion` unless the dishonest demo is on.
   const pct = s.overreportPct
   const billed = (c: number) => claimedTokens(c, pct)
@@ -115,8 +117,16 @@ export async function* metered(
         r = await gen.next()
       } catch (e) {
         if (signal.aborted) break
-        deps.log.error({ session: rt.id, err: (e as Error).message }, 'backend failed')
         finish = 'error'
+        if (completion === 0) {
+          // Nothing was delivered, so nothing is owed: release the prompt reserved in prepare().
+          // Only down to S: a commitment already signed for it (the 402 retry) stays as credit
+          // for the next request.
+          const free = rt.U - rt.S
+          refunded = p.promptCost < free ? p.promptCost : free > 0n ? free : 0n
+          rt.U -= refunded
+        }
+        deps.log.error({ session: rt.id, err: (e as Error).message, refunded: refunded.toString() }, 'backend failed')
         break
       }
       if (r.done) {
@@ -184,7 +194,7 @@ export async function* metered(
       model: input.model,
       prompt_tokens: p.promptTokens,
       completion_tokens: billed(completion),
-      cost: (p.promptCost + costOf(billed(completion), p.price.out1k)).toString(),
+      cost: (p.promptCost - refunded + costOf(billed(completion), p.price.out1k)).toString(),
       consumed_after: rt.U.toString(),
       signed_after: rt.S.toString(),
       finish_reason: finish,

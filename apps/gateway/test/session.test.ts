@@ -353,6 +353,67 @@ describe('backends', () => {
   })
 })
 
+describe('upstream failures', () => {
+  // fails on the first `failures` calls before sending anything, then answers
+  const flaky = (failures: number, partial = false): Backend => {
+    let calls = 0
+    return {
+      name: 'flaky',
+      async *generate() {
+        if (calls++ < failures) {
+          if (partial) yield 'half an'
+          throw new Error('upstream 429: rate-limited')
+        }
+        yield 'hello'
+        yield ' world'
+        return 'stop'
+      },
+    }
+  }
+  const msgs = [{ role: 'user' as const, content: 'what is a channel?' }]
+
+  it('charges nothing when the model fails before answering, streamed or not', async () => {
+    const gw = makeGateway({}, { backend: flaky(2) })
+    const client = makeClient(gw)
+    const l = await client.openSession({ deposit: D })
+    const ai = openai(client)
+    // streamed: the final meter event carries the released prompt, and the client follows it
+    const st = await ai.chat.completions.create({ model: MODEL, stream: true, messages: msgs })
+    let text = ''
+    for await (const c of st) text += c.choices[0]?.delta?.content ?? ''
+    expect(text).toBe('')
+    expect(gw.mgr.get(l.sessionId).U).toBe(0n)
+    expect(l.U).toBe(0n)
+    expect(l.promptTokens).toBe(0)
+    // non-streamed: an error, not an empty answer
+    await expect(ai.chat.completions.create({ model: MODEL, messages: msgs })).rejects.toThrow('nothing was charged')
+    expect(gw.mgr.get(l.sessionId).U).toBe(0n)
+    expect(l.U).toBe(0n)
+    const rows = gw.store.db.prepare("SELECT cost, finish_reason FROM requests ORDER BY started_at").all() as { cost: string; finish_reason: string }[]
+    expect(rows).toEqual([{ cost: '0', finish_reason: 'error' }, { cost: '0', finish_reason: 'error' }])
+    // the next answer is billed from zero, and the counts still agree
+    const ok = await ai.chat.completions.create({ model: MODEL, messages: msgs })
+    expect(ok.choices[0]?.message.content).toBe('hello world')
+    const want = costOf(countPromptTokens(msgs), 5_000n) + costOf(ok.usage!.completion_tokens, 20_000n)
+    expect(gw.mgr.get(l.sessionId).U).toBe(want)
+    expect(l.U).toBe(want)
+    expect((await client.closeSession()).paid).toBe(want)
+  })
+
+  it('still bills the prompt and the tokens sent when the model fails part way', async () => {
+    const gw = makeGateway({}, { backend: flaky(1, true) })
+    const client = makeClient(gw)
+    const l = await client.openSession({ deposit: D })
+    const st = await openai(client).chat.completions.create({ model: MODEL, stream: true, messages: msgs })
+    let text = ''
+    for await (const c of st) text += c.choices[0]?.delta?.content ?? ''
+    expect(text).toBe('half an')
+    const want = costOf(countPromptTokens(msgs), 5_000n) + costOf(2, 20_000n)
+    expect(gw.mgr.get(l.sessionId).U).toBe(want)
+    expect(l.U).toBe(want)
+  })
+})
+
 describe('multiple models', () => {
   const echo = (name: string, text: string): Backend => ({
     name,
