@@ -104,6 +104,9 @@ function prefs(): Prefs {
 function savePrefs(p: Prefs) {
   try { localStorage.setItem(PREFS_KEY, JSON.stringify({ ...prefs(), ...p })) } catch { /* storage unavailable */ }
 }
+/** `ollama/qwen2.5:0.5b` → `qwen2.5:0.5b` */
+const modelName = (id: string) => id.replace(/^(ollama|openrouter|claude|demo)\//, '')
+
 const agentById = (id: string) => AGENTS.find((a) => a.id === id) ?? AGENTS[0]!
 
 const initial: State = {
@@ -393,7 +396,7 @@ class MeterStore {
     const userMsg: Message = { id: randomHex(8), role: 'user', text: prompt, status: 'done', promptTokens: 0, completionTokens: 0, cost: 0n }
     const id = randomHex(8)
     const msg: Message = { id, role: 'assistant', text: '', status: 'streaming', promptTokens: 0, completionTokens: 0, cost: 0n, model: s.model, agent: s.agent }
-    const system = { role: 'system' as const, content: systemPrompt(agentById(s.agent), s.language) }
+    const system = { role: 'system' as const, content: systemPrompt(agentById(s.agent), s.language, { model: modelName(s.model), priceIn1k: s.priceIn1k, priceOut1k: s.priceOut1k }) }
     this.set((x) => ({ busy: true, messages: [...x.messages, userMsg, msg] }))
 
     const baseU = l.U

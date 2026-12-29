@@ -346,7 +346,8 @@ function Bubble({ m }: { m: Message }) {
   return (
     <motion.div initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.35, ease }} className="min-w-0 max-w-[88%]">
       <div className="text-[15px] leading-relaxed text-foreground/90">
-        <Markdown text={m.text} />
+        {/* small models sometimes echo the "A:" of the ready answers in the system prompt */}
+        <Markdown text={m.text.replace(/^\s*A:\s*/, '')} />
         {(m.status === 'streaming' || m.status === 'paused') && (
           <span className={cn('mt-1 inline-block h-4 w-[7px] rounded-[2px] animate-pulse', m.status === 'paused' ? 'bg-danger' : 'bg-primary')} />
         )}
@@ -372,18 +373,18 @@ const PROVIDER_LABELS: Record<string, string> = { ollama: 'Ollama', openrouter: 
 function backendLabel(b: string | undefined): string {
   if (!b) return 'OpenAI-compatible stream'
   if (b === 'mock') return 'demo model (canned answers)'
-  if (b === 'ollama') return 'Ollama · local'
+  if (b === 'ollama') return 'Ollama · self-hosted'
   if (b === 'openrouter') return 'OpenRouter'
   if (b === 'claude') return 'Claude · Anthropic API'
   return b.replace(/^openai:/, '')
 }
 
-/** Providers to offer: the gateway's list (including ones that are off, with how to enable them), plus any it serves that the list misses. */
+/** Providers to offer: the ones the gateway has switched on, plus any it serves that its list misses. Off ones are left out, so visitors never see setup hints. */
 function providerOptions(s: ReturnType<typeof useMeter>): { id: string; label: string; enabled: boolean; hint?: string }[] {
   const served = [...new Set(s.models.map(providerOf))]
   const listed = s.discovery?.providers ?? []
   const extra = served.filter((id) => !listed.some((p) => p.id === id)).map((id) => ({ id, label: PROVIDER_LABELS[id] ?? id, enabled: true }))
-  return [...listed.map((p) => ({ ...p, enabled: p.enabled && served.includes(p.id) })), ...extra]
+  return [...listed.map((p) => ({ ...p, enabled: p.enabled && served.includes(p.id) })).filter((p) => p.enabled), ...extra]
 }
 
 function Picker({ label, value, onChange, disabled, children }: { label: string; value: string; onChange: (v: string) => void; disabled?: boolean; children: React.ReactNode }) {

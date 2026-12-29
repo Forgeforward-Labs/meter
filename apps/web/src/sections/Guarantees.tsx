@@ -8,7 +8,7 @@ const ITEMS: { k: string; title: string; body: string; link?: { href: string; la
     k: 'Over-reporting',
     title: 'A lying gateway is refused',
     body: 'The SDK counts every token it receives. If the gateway claims more than 2% or 8 tokens over that count, the client signs nothing, ends the stream and closes. The gateway is paid only what was signed before the lie.',
-    link: { href: '#operator', label: 'Flip the dishonest switch in the operator dashboard' },
+    link: { href: `${TX}019f1e1c47bf99e62b77a08a779d1ed4aeb6603c6b4104b93ea2950d92aba496`, label: 'A refused over-report, closed on testnet' },
   },
   {
     k: 'Crashes',
