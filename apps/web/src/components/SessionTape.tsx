@@ -26,7 +26,8 @@ function useExampleTokens(enabled: boolean) {
 function useSession() {
   const stats = useGatewayStats()
   const latest = stats?.latest ?? null
-  const unit = stats?.unit ?? 'XLM'
+  // the latest session's own asset and window: a gateway paid in several prices each in its own
+  const unit = (stats?.latest?.token && stats.codes[stats.latest.token]) || (stats?.unit ?? 'XLM')
   const example = useExampleTokens(!latest)
   if (stats && latest) {
     const closed = latest.status === 'closed'
@@ -38,7 +39,7 @@ function useSession() {
       tokens: latest.tokens,
       U: BigInt(latest.consumed),
       S: BigInt(latest.signed),
-      W: BigInt(stats.window),
+      W: BigInt(latest.window ?? stats.window),
       interval: stats.meterInterval,
       txs: latest.transactions,
       simulated: stats.channelMode === 'local',

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
 import { ArrowLeft, ArrowUp, ChevronDown, Compass, Receipt, ExternalLink, LayoutDashboard, Loader2, LogOut, RotateCcw, Server, ShieldAlert, ShieldCheck, Wallet } from 'lucide-react'
-import { TOLERANCE_MIN_TOKENS, TOLERANCE_PCT } from '@meter/protocol'
+import { TOLERANCE_MIN_TOKENS, TOLERANCE_PCT, rateText } from '@meter/protocol'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
@@ -138,7 +138,7 @@ function ChannelPanel() {
   const s = useMeter()
   const [deposit, setDeposit] = useState('5')
   const statusTone = s.status === 'open' ? 'signed' : s.status === 'closed' ? 'default' : 'primary'
-  const min = BigInt(s.discovery?.minDeposit ?? '0')
+  const min = BigInt(s.discovery?.assets?.find((a) => a.code === s.payIn)?.minDeposit ?? s.discovery?.minDeposit ?? '0')
   const stellar = s.mode === 'stellar'
   const useWallet = stellar && s.funding === 'wallet' && !!s.wallet
   const wellFormed = /^\d+(\.\d{1,7})?$/.test(deposit.trim()) && Number(deposit) <= 10000
@@ -151,7 +151,8 @@ function ChannelPanel() {
     ? unitsOf(deposit) + 15_000_000n > s.wallet.balance
     : !testnet && unitsOf(deposit) > heldAsset)
   const buys = useWallet && !native && testnet && wellFormed && unitsOf(deposit) > heldAsset
-  const valid = wellFormed && unitsOf(deposit) >= min && s.gateway === 'online' && !cantAfford
+  const payable = !s.discovery?.assets || s.discovery.assets.find((a) => a.code === s.payIn)?.available !== false
+  const valid = wellFormed && unitsOf(deposit) >= min && s.gateway === 'online' && !cantAfford && payable
 
   return (
     <Card>
@@ -172,6 +173,7 @@ function ChannelPanel() {
               onSubmit={(e) => { e.preventDefault(); if (valid) void meter.open(deposit.trim()) }}
               className="space-y-3"
             >
+              <PayInPicker />
               {stellar && <FundingPicker />}
               <label className="block text-sm">
                 Deposit
@@ -244,6 +246,48 @@ function ChannelPanel() {
       </CardContent>
     </Card>
   )
+}
+
+/** XLM or USDC: shown when the gateway accepts more than one asset. */
+function PayInPicker() {
+  const s = useMeter()
+  const d = s.discovery
+  if (!d?.assets || d.assets.length < 2) return null
+  const pricing = d.assets[0]!
+  const chosen = d.assets.find((a) => a.code === s.payIn) ?? pricing
+  const opening = s.status === 'opening'
+  return (
+    <div className="space-y-1.5">
+      <div role="radiogroup" aria-label="Pay in" className="grid grid-flow-col auto-cols-fr gap-1 rounded-full border border-border bg-muted/40 p-1 font-mono text-[11px]">
+        {d.assets.map((a) => (
+          <button
+            key={a.code}
+            type="button"
+            role="radio"
+            aria-checked={s.payIn === a.code}
+            disabled={opening}
+            title={a.available ? undefined : a.reason}
+            onClick={() => meter.setPayIn(a.code)}
+            className={cn('rounded-full px-3 py-1.5 transition-colors', s.payIn === a.code ? 'bg-primary/15 text-primary ring-1 ring-primary/30' : 'text-muted-foreground hover:text-foreground', !a.available && 'line-through opacity-60')}
+          >
+            Pay in {a.code}
+          </button>
+        ))}
+      </div>
+      <p className="font-mono text-[10px] text-muted-foreground">
+        {chosen.code === pricing.code
+          ? `Prices are set in ${pricing.code}.`
+          : chosen.available && chosen.rate
+            ? <>1 {pricing.code} = {rateText(chosen.rate)} {chosen.code}, a live quote from the Stellar exchange ({ageText(chosen.rate.at)}). The prices are locked for the channel when it opens.</>
+            : <span className="text-danger">{chosen.code} is not accepted right now: {chosen.reason ?? 'no exchange rate'}.</span>}
+      </p>
+    </div>
+  )
+}
+
+function ageText(at: number): string {
+  const s = Math.max(0, Math.round((Date.now() - at) / 1000))
+  return s < 60 ? `${s} s ago` : `${Math.round(s / 60)} min ago`
 }
 
 function FundingPicker() {

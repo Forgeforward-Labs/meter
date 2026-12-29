@@ -11,7 +11,7 @@
 import { useSyncExternalStore } from 'react'
 import OpenAI from 'openai'
 import { Keypair } from '@stellar/stellar-sdk'
-import { FINISH_PAYMENT_REQUIRED, assetOf, fromBaseUnits, isNative, toBaseUnits, type Discovery, type ModelPrice } from '@meter/protocol'
+import { FINISH_PAYMENT_REQUIRED, assetOf, fromBaseUnits, isNative, toBaseUnits, type AcceptedAsset, type AssetInfo, type Discovery, type ModelPrice } from '@meter/protocol'
 import { MeterClient, OverReportError, acquireAsset, assetHolding, devChannelOpener, friendbot, stellarChannelOpener, type ChannelOpener, type TxSigner } from '@meter/sdk'
 import { randomHex } from './utils'
 import type { GatewayBilling } from './bill'
@@ -31,8 +31,15 @@ export interface WalletState extends ConnectedWallet {
   assetBalance?: bigint | null
 }
 
-/** What the gateway bills in: XLM, or the code of a classic asset such as USDC. */
-export const unitOf = (s: Pick<State, 'discovery'>): string => assetOf(s.discovery).code
+/** The asset amounts are in: what this console pays in, else what the gateway bills in. */
+export const unitOf = (s: Pick<State, 'discovery'> & Partial<Pick<State, 'payIn'>>): string => s.payIn || assetOf(s.discovery).code
+
+/** Every asset a gateway accepts, the pricing asset first; a single-asset gateway lists just its own. */
+export function acceptedAssets(d: Discovery): AcceptedAsset[] {
+  const a = assetOf(d)
+  return d.assets ?? [{ code: a.code, ...(a.issuer ? { issuer: a.issuer } : {}), token: d.token, models: d.models, window: d.window, minDeposit: d.minDeposit, available: true }]
+}
+const termsOf = (d: Discovery, code: string): AcceptedAsset => acceptedAssets(d).find((x) => x.code === code) ?? acceptedAssets(d)[0]!
 export function useUnit(): string {
   return unitOf(useMeter())
 }
@@ -63,8 +70,10 @@ export interface State {
   gateway: 'connecting' | 'online' | 'offline'
   discovery: Discovery | null
   mode: 'local' | 'stellar' | null
-  /** every model the gateway offers, with its price and backend */
+  /** every model the gateway offers, with its price in the asset paid in (`payIn`) */
   models: ModelPrice[]
+  /** the asset to pay in: the gateway's pricing asset, or another it accepts at a live rate */
+  payIn: string
   /** selected model id; priceIn1k/priceOut1k below are its prices */
   model: string
   agent: string
@@ -107,7 +116,7 @@ export interface Audit {
 }
 const noAudit: Audit = { own: 0, gateway: 0, refused: null }
 
-interface Prefs { model?: string; agent?: string; language?: string }
+interface Prefs { model?: string; agent?: string; language?: string; payIn?: string }
 const PREFS_KEY = 'meter.prefs'
 function prefs(): Prefs {
   try { return JSON.parse(localStorage.getItem(PREFS_KEY) ?? '{}') as Prefs } catch { return {} }
@@ -132,7 +141,7 @@ function firstChoice(ids: string[]): string {
 const agentById = (id: string) => AGENTS.find((a) => a.id === id) ?? AGENTS[0]!
 
 const initial: State = {
-  gatewayUrl: gatewayUrl(), gateway: 'connecting', discovery: null, mode: null, models: [], model: '', agent: prefs().agent ?? 'assistant', language: prefs().language ?? defaultLanguage(), backend: '', W: 0n, K: 0, priceIn1k: 0n, priceOut1k: 0n,
+  gatewayUrl: gatewayUrl(), gateway: 'connecting', discovery: null, mode: null, models: [], payIn: '', model: '', agent: prefs().agent ?? 'assistant', language: prefs().language ?? defaultLanguage(), backend: '', W: 0n, K: 0, priceIn1k: 0n, priceOut1k: 0n,
   status: 'none', deposit: 0n, U: 0n, S: 0n, promptTokens: 0, completionTokens: 0,
   paying: true, busy: false, messages: [], log: [], txCount: 0, audit: noAudit,
   wallet: rememberedWallet(), walletBusy: false, funding: rememberedWallet() ? 'wallet' : 'demo',
@@ -192,8 +201,10 @@ class MeterStore {
       const ids = d.models.map((m) => m.id)
       const saved = prefs().model
       const model = saved && ids.includes(saved) ? saved : preferredModel(agentById(this.state.agent), ids, firstChoice(ids))
-      this.set({ gateway: 'online', discovery: d, mode: d.channelMode, models: d.models, backend: d.backend ?? '', W: BigInt(d.window), K: d.meterInterval })
-      this.selectModel(model)
+      const codes = acceptedAssets(d).map((a) => a.code)
+      const payIn = prefs().payIn && codes.includes(prefs().payIn!) ? prefs().payIn! : codes[0]!
+      this.set({ gateway: 'online', discovery: d, mode: d.channelMode, backend: d.backend ?? '', K: d.meterInterval })
+      this.applyTerms(termsOf(d, payIn), model)
       void this.refreshBalance()
     } catch {
       if (attempt === this.connecting) this.set({ gateway: 'offline' })
@@ -223,7 +234,7 @@ class MeterStore {
     if (!this.canSwitchGateway) throw new Error('Close the channel before switching gateways')
     const next = setGatewayUrl(url)
     this.reset()
-    this.set({ gatewayUrl: next, discovery: null, mode: null, models: [], model: '', backend: '', W: 0n, K: 0, priceIn1k: 0n, priceOut1k: 0n })
+    this.set({ gatewayUrl: next, discovery: null, mode: null, models: [], payIn: '', model: '', backend: '', W: 0n, K: 0, priceIn1k: 0n, priceOut1k: 0n })
     this.log('info', `Gateway · ${next}`)
     await this.connect()
   }
@@ -232,9 +243,11 @@ class MeterStore {
     this.abort?.abort()
     this.client = null
     this.ai = null
-    const { gatewayUrl, gateway, discovery, mode, models, model, agent, language, backend, W, K, priceIn1k, priceOut1k, paying, wallet, funding } = this.state
-    this.state = { ...initial, gatewayUrl, gateway, discovery, mode, models, model, agent, language, backend, W, K, priceIn1k, priceOut1k, paying, wallet, funding }
+    const { gatewayUrl, gateway, discovery, mode, models, payIn, model, agent, language, backend, W, K, priceIn1k, priceOut1k, paying, wallet, funding } = this.state
+    this.state = { ...initial, gatewayUrl, gateway, discovery, mode, models, payIn, model, agent, language, backend, W, K, priceIn1k, priceOut1k, paying, wallet, funding }
     this.listeners.forEach((l) => l())
+    // fresh prices for the next channel: a live exchange rate has moved since the last one
+    if (discovery?.assets) void this.connect()
   }
 
   connectWallet = async () => {
@@ -262,6 +275,23 @@ class MeterStore {
   }
 
   setFunding = (funding: Funding) => this.set({ funding })
+
+  /** Show prices and the window in `a`, the asset this console will pay in. */
+  private applyTerms(a: AcceptedAsset, model = this.state.model) {
+    const models = a.available ? a.models : this.state.discovery?.models ?? []
+    this.set({ payIn: a.code, models, W: BigInt(a.available ? a.window : this.state.discovery?.window ?? '0') })
+    this.selectModel(models.some((m) => m.id === model) ? model : models[0]?.id ?? '')
+  }
+
+  /** Pay in another accepted asset; only between sessions, since a channel holds one asset. */
+  setPayIn = (code: string) => {
+    const d = this.state.discovery
+    if (!d || (this.state.status !== 'none' && this.state.status !== 'closed')) return
+    savePrefs({ payIn: code })
+    this.applyTerms(termsOf(d, code))
+    void this.refreshBalance()
+    void this.connect() // re-quote: discovery carries the gateway's latest rate
+  }
 
   private selectModel(id: string) {
     const m = this.state.models.find((x) => x.id === id)
@@ -305,7 +335,7 @@ class MeterStore {
     const d = this.state.discovery
     if (!w || !d || d.channelMode !== 'stellar') return
     try {
-      const asset = assetOf(d)
+      const asset = this.payAsset(d)
       if (isNative(asset)) {
         const balance = await xlmBalance(w.address, d.network)
         if (this.state.wallet?.address === w.address) this.set({ wallet: { ...w, balance, assetBalance: undefined } })
@@ -326,7 +356,7 @@ class MeterStore {
       await friendbot(w.address)
     }
     const signer = walletSigner(w.address, d.network)
-    await this.ensureAsset(d, signer, deposit, `Approve getting test ${assetOf(d).code} in your wallet…`)
+    await this.ensureAsset(d, signer, deposit, `Approve getting test ${this.state.payIn} in your wallet…`)
     this.set({ opening: 'Approve the deploy in your wallet…' })
     this.log('info', `Waiting for ${w.walletId} to sign the channel deploy`)
     const funder: TxSigner = {
@@ -346,8 +376,14 @@ class MeterStore {
    * deposit, adding the trustline and on testnet buying the rest with its XLM. One extra
    * transaction before the deploy, and none when the wallet already holds enough.
    */
+  /** The asset this console pays in, as code and issuer. */
+  private payAsset(d: Discovery): AssetInfo {
+    const a = termsOf(d, this.state.payIn)
+    return a.issuer ? { code: a.code, issuer: a.issuer } : { code: a.code }
+  }
+
   private async ensureAsset(d: Discovery, signer: Keypair | TxSigner, deposit: bigint, prompt: string): Promise<void> {
-    const asset = assetOf(d)
+    const asset = this.payAsset(d)
     if (isNative(asset)) return
     const who = typeof signer.publicKey === 'function' ? signer.publicKey() : signer.publicKey
     const h = await assetHolding(who, asset, d.network)
@@ -365,7 +401,7 @@ class MeterStore {
     this.set({ opening: 'Funding a throwaway testnet wallet…', funder: wallet.publicKey() })
     this.log('info', `Demo wallet ${wallet.publicKey().slice(0, 8)}… · Friendbot`, explorerUrl('account', wallet.publicKey()))
     await friendbot(wallet.publicKey())
-    await this.ensureAsset(d, wallet, deposit, `Getting test ${assetOf(d).code} for the throwaway wallet…`)
+    await this.ensureAsset(d, wallet, deposit, `Getting test ${this.state.payIn} for the throwaway wallet…`)
     this.set({ opening: 'Deploying channel with deposit…' })
     return stellarChannelOpener({ funder: wallet, network: d.network, refundWaitingPeriod: 17_280 })
   }
@@ -377,12 +413,17 @@ class MeterStore {
     try { deposit = toBaseUnits(depositXlm) } catch { return }
     this.set({ status: 'opening', deposit, opening: 'Preparing…' })
     try {
+      const terms = termsOf(d, this.state.payIn)
+      if (!terms.available) throw new Error(`${terms.code} is not accepted right now: ${terms.reason ?? 'no exchange rate'}`)
+      const pricing = terms.code === assetOf(d).code
+      const slack = (x: bigint) => (pricing ? x : x + x / 10n + 1n)
       const opener = await this.makeOpener(d, deposit)
       const client = new MeterClient({
         gatewayUrl: this.state.gatewayUrl,
         opener,
         // allow every model the gateway listed at open time; any later price rise is refused
-        guard: { budget: deposit, maxPriceOut1k: maxOf(d.models.map((m) => BigInt(m.priceOut1k))), maxPriceIn1k: maxOf(d.models.map((m) => BigInt(m.priceIn1k))), payees: this.payees(d) },
+        // allow every model listed at open time, in the asset paid in; a live rate may move by up to 10% before the open locks it
+        guard: { budget: deposit, maxPriceOut1k: slack(maxOf(terms.models.map((m) => BigInt(m.priceOut1k)))), maxPriceIn1k: slack(maxOf(terms.models.map((m) => BigInt(m.priceIn1k)))), payees: this.payees(d) },
         onMeter: (ev, _l, own) => {
           this.log('meter', `meter${ev.final ? ' · final' : ''} · ${ev.tokens.completion} tokens · U = ${ev.u}`)
           const a = this.audited
@@ -425,10 +466,17 @@ class MeterStore {
       this.gatewayU = 0n
       this.set({ audit: noAudit })
       this.log('info', `Deploying one-way-channel with ${depositXlm} ${unitOf(this.state)}…`)
-      const l = await client.openSession({ deposit })
+      const l = await client.openSession({ deposit, asset: terms.code })
       this.client = client
       this.ai = new OpenAI({ baseURL: client.baseURL, apiKey: 'not-needed', fetch: client.fetch, dangerouslyAllowBrowser: true, maxRetries: 0 })
-      this.set({ status: 'open', opening: undefined, channel: l.channel, deployTx: l.deployTx, deposit: l.deposit, txCount: 1 })
+      // bill and show exactly what the gateway locked for this session
+      const locked = this.state.models.map((m) => {
+        const p = l.prices.get(m.id)
+        return p ? { ...m, priceIn1k: p.in1k.toString(), priceOut1k: p.out1k.toString() } : m
+      })
+      this.set({ status: 'open', opening: undefined, channel: l.channel, deployTx: l.deployTx, deposit: l.deposit, txCount: 1, models: locked, W: l.window })
+      this.selectModel(this.state.model)
+      if (!pricing) this.log('info', `Paying in ${l.asset} at the live rate, locked for this session`)
       void this.refreshBalance()
       this.log('tx', `Channel deployed · tx ${l.deployTx.slice(0, 10)}…`, d.channelMode === 'stellar' ? explorerUrl('tx', l.deployTx) : undefined)
       this.log('info', `Session ${l.sessionId.slice(0, 12)}… registered`)

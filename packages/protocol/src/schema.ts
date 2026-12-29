@@ -15,6 +15,24 @@ export const ModelPrice = z.object({
 })
 export type ModelPrice = z.infer<typeof ModelPrice>
 
+/** One asset a gateway accepts channels in, with its prices and limits in that asset. */
+export const AcceptedAsset = z.object({
+  code: z.string(),
+  issuer: z.string().optional(),
+  /** its Stellar Asset Contract: deploy the channel with this token */
+  token: z.string(),
+  models: z.array(ModelPrice),
+  /** credit window in this asset's base units */
+  window: Amount,
+  minDeposit: Amount,
+  /** pricing asset -> this one; absent for the pricing asset itself */
+  rate: z.object({ num: Amount, den: Amount, at: z.number() }).optional(),
+  /** false while no fresh rate is known: opening in it is refused */
+  available: z.boolean(),
+  reason: z.string().optional(),
+})
+export type AcceptedAsset = z.infer<typeof AcceptedAsset>
+
 /** GET /.well-known/meter */
 export const Discovery = z.object({
   version: z.literal(1),
@@ -24,6 +42,11 @@ export const Discovery = z.object({
   decimals: z.number().int(),
   /** the asset `token` holds: XLM, or a classic asset such as USDC (absent from older gateways: XLM) */
   asset: z.object({ code: z.string(), issuer: z.string().optional() }).optional(),
+  /**
+   * Every asset the gateway accepts, the pricing asset (the one above) first. Prices in the
+   * others follow a live exchange rate and are fixed for a session when it opens.
+   */
+  assets: z.array(AcceptedAsset).optional(),
   models: z.array(ModelPrice).min(1),
   /** every provider the gateway knows, on or off, so clients can say how to enable one */
   providers: z.array(z.object({ id: z.string(), label: z.string(), enabled: z.boolean(), hint: z.string().optional() })).optional(),

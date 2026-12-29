@@ -12,6 +12,9 @@ export interface GatewayStats {
   consumed: string
   transactions: number
   latest: {
+    /** the latest session's token and window (absent from older gateways) */
+    token?: string
+    window?: string
     tokens: number
     consumed: string
     signed: string
@@ -25,8 +28,10 @@ export interface GatewayStats {
   window: string
   /** tokens between signed commitments, from discovery */
   meterInterval: number
-  /** what the gateway bills in (XLM or USDC), from discovery */
+  /** what the gateway prices in (XLM or USDC), from discovery */
   unit: string
+  /** asset code by token, for a gateway paid in several */
+  codes: Record<string, string>
 }
 
 /** Polls the gateway; null while it is unreachable, so callers can fall back to an example. */
@@ -37,16 +42,16 @@ export function useGatewayStats(intervalMs = 2000): GatewayStats | null {
   useEffect(() => {
     const setStats = (stats: GatewayStats | null) => setEntry({ url, stats })
     let stop = false
-    let discovery: Pick<GatewayStats, 'window' | 'meterInterval' | 'unit'> | null = null
+    let discovery: Pick<GatewayStats, 'window' | 'meterInterval' | 'unit' | 'codes'> | null = null
     const tick = async () => {
       try {
         if (!discovery) {
-          const d = (await (await fetch(`${url}/.well-known/meter`)).json()) as Pick<Discovery, 'window' | 'meterInterval' | 'asset'>
-          discovery = { window: d.window, meterInterval: d.meterInterval, unit: assetOf(d).code }
+          const d = (await (await fetch(`${url}/.well-known/meter`)).json()) as Pick<Discovery, 'window' | 'meterInterval' | 'asset' | 'assets' | 'token'>
+          discovery = { window: d.window, meterInterval: d.meterInterval, unit: assetOf(d).code, codes: Object.fromEntries((d.assets ?? []).map((a) => [a.token, a.code])) }
         }
         const res = await fetch(`${url}/v1/stats`)
         if (!res.ok) throw new Error(String(res.status))
-        const s = (await res.json()) as Omit<GatewayStats, 'window' | 'meterInterval' | 'unit'>
+        const s = (await res.json()) as Omit<GatewayStats, 'window' | 'meterInterval' | 'unit' | 'codes'>
         if (!stop) setStats({ ...s, ...discovery })
       } catch {
         if (!stop) setStats(null)

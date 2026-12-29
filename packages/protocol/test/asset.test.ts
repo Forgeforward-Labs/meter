@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { USDC_ISSUER, XLM, assetContract, assetOf, isNative, parseAsset } from '../src'
+import { USDC_ISSUER, XLM, assetContract, assetOf, convert, isNative, parseAsset, rateText } from '../src'
 
 describe('assets', () => {
   it('parses XLM, USDC and CODE:ISSUER', () => {
@@ -21,5 +21,15 @@ describe('assets', () => {
     expect(assetOf(null)).toEqual(XLM)
     expect(isNative(XLM)).toBe(true)
     expect(isNative(parseAsset('USDC', 'stellar:testnet'))).toBe(false)
+  })
+})
+
+describe('rates', () => {
+  it('converts with exact integers, rounding up to a whole base unit', () => {
+    expect(convert(20_000n, { num: '1', den: '10' })).toBe(2000n)
+    expect(convert(20_000n, { num: '100000000', den: '909090909' })).toBe(2201n)
+    expect(convert(0n, { num: '3', den: '7' })).toBe(0n)
+    expect(() => convert(1n, { num: '0', den: '1' })).toThrow('positive')
+    expect(rateText({ num: '100000000', den: '909090909' })).toBe('0.1100000')
   })
 })

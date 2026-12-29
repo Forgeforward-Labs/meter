@@ -9,9 +9,13 @@ import {
   MeterError,
   NETWORK_PASSPHRASE,
   OpenSessionRequest,
+  assetContract,
+  convert,
   windowFor,
+  type AcceptedAsset,
   type Discovery,
 } from '@meter/protocol'
+import type { RateSource } from './rates'
 import { providerStatus, type Config, type ModelConfig } from './config'
 import type { Backend } from './backends/types'
 import { backendFor, type Backends } from './backends'
@@ -40,6 +44,8 @@ export interface AppDeps {
   payee: string
   /** whether DB_PATH survives a restart (from checkStorage) */
   storage?: StorageCheck
+  /** exchange rates for ASSETS after the first; without one only the pricing asset is offered */
+  rates?: RateSource
 }
 
 const ChatRequest = z
@@ -86,6 +92,33 @@ export function createApp(d: AppDeps) {
     pauseMs: cfg.PAUSE_TIMEOUT_MS,
     overreportPct: cfg.DISHONEST_OVERREPORT_PCT,
   }
+  /**
+   * Every asset channels may hold, with this moment's prices in it: the pricing asset as
+   * configured, the others converted at the live exchange rate (rounded up). Built per
+   * request, since prices and rates both change while the gateway runs.
+   */
+  const accepted = (): AcceptedAsset[] =>
+    cfg.ASSETS.map((a, i) => {
+      const base = { code: a.code, ...(a.issuer ? { issuer: a.issuer } : {}), token: assetContract(a, cfg.NETWORK) }
+      const models = registry.active()
+      const price = (m: ModelConfig, conv: (x: bigint) => bigint) => ({ id: m.id, priceIn1k: conv(m.priceIn1k).toString(), priceOut1k: conv(m.priceOut1k).toString(), backend: modelBackend(m).name })
+      if (i === 0) return { ...base, models: models.map((m) => price(m, (x) => x)), window: settings.window.toString(), minDeposit: cfg.MIN_DEPOSIT.toString(), available: true }
+      const q = d.rates?.rate(a) ?? { reason: 'no exchange rate source' }
+      if (!('rate' in q)) return { ...base, models: [], window: '0', minDeposit: '0', available: false, reason: q.reason }
+      const conv = (x: bigint) => convert(x, q.rate)
+      const out = models.reduce((m, x) => (conv(x.priceOut1k) > m ? conv(x.priceOut1k) : m), 0n)
+      return { ...base, models: models.map((m) => price(m, conv)), window: windowFor(cfg.WINDOW_TOKENS, out).toString(), minDeposit: conv(cfg.MIN_DEPOSIT).toString(), rate: q.rate, available: true }
+    })
+  /** Assets with figures for a dashboard: accepted ones, and any an existing session holds; `?asset=CODE` picks one. */
+  const viewAssets = (): { code: string; token: string }[] => {
+    const list = cfg.ASSETS.map((a) => ({ code: a.code, token: assetContract(a, cfg.NETWORK) }))
+    for (const t of d.store.heldTokens()) if (!list.some((x) => x.token === t)) list.push({ code: `${t.slice(0, 4)}…${t.slice(-4)}`, token: t })
+    return list
+  }
+  const shownAsset = (code: string | undefined) => {
+    const list = viewAssets()
+    return list.find((a) => a.code === code) ?? list[0]!
+  }
   if (settings.overreportPct > 0 && cfg.NETWORK === 'stellar:pubnet') throw new Error('DISHONEST_OVERREPORT_PCT is a testnet demo and is refused on pubnet')
   if (settings.overreportPct > 0) log.warn({ pct: settings.overreportPct }, 'DISHONEST demo mode: over-reporting completion tokens')
   const mgr = new SessionManager({
@@ -93,10 +126,14 @@ export function createApp(d: AppDeps) {
     channels: d.channels,
     log,
     payee: d.payee,
-    token: cfg.TOKEN_CONTRACT,
-    minDeposit: cfg.MIN_DEPOSIT,
+    terms: (token) => {
+      const a = accepted().find((x) => x.token === token)
+      if (!a) throw new MeterError('channel_mismatch', `channel token ${token} is not an asset this gateway accepts (${cfg.ASSETS.map((x) => x.code).join(', ')})`)
+      if (!a.available) throw new MeterError('asset_unavailable', `${a.code} is not accepted right now: ${a.reason ?? 'no exchange rate'}`)
+      return { code: a.code, prices: Object.fromEntries(a.models.map((m) => [m.id, { in1k: m.priceIn1k, out1k: m.priceOut1k }])), window: BigInt(a.window), minDeposit: BigInt(a.minDeposit) }
+    },
+    defaultWindow: settings.window,
     minRefundWait: cfg.MIN_REFUND_WAIT_LEDGERS,
-    models: () => registry.active(),
   })
   const opens = new RateLimiter(cfg.SESSION_OPEN_PER_MIN)
   const signIns = new RateLimiter(30)
@@ -140,6 +177,7 @@ export function createApp(d: AppDeps) {
       token: cfg.TOKEN_CONTRACT,
       decimals: 7,
       asset: cfg.ASSET,
+      ...(cfg.ASSETS.length > 1 ? { assets: accepted() } : {}),
       models: active.map((m) => ({ id: m.id, priceIn1k: m.priceIn1k.toString(), priceOut1k: m.priceOut1k.toString(), backend: modelBackend(m).name })),
       providers: providerStatus(backendNames),
       window: settings.window.toString(),
@@ -157,7 +195,7 @@ export function createApp(d: AppDeps) {
 
   app.get('/.well-known/meter', (c) => c.json(buildDiscovery()))
   app.get('/healthz', (c) => c.json({ ok: true, durableStore: d.storage?.durable ?? null }))
-  app.get('/v1/stats', (c) => c.json({ channelMode: d.channels.mode, durableStore: d.storage?.durable ?? null, ...mgr.stats() }))
+  app.get('/v1/stats', (c) => c.json({ channelMode: d.channels.mode, durableStore: d.storage?.durable ?? null, ...mgr.stats(cfg.TOKEN_CONTRACT) }))
   app.get('/v1/models', (c) =>
     c.json({ object: 'list', data: registry.active().map((m) => ({ id: m.id, object: 'model', created: 0, owned_by: 'meter' })) }),
   )
@@ -168,7 +206,14 @@ export function createApp(d: AppDeps) {
       const req = await body(c, OpenSessionRequest)
       const rt = await mgr.open(req.channel, req.commitmentKey, req.zeroSignature)
       const v = mgr.view(rt)
-      return c.json({ sessionId: v.sessionId, deposit: v.deposit, signed: v.signed, consumed: v.consumed })
+      const asset = cfg.ASSETS.find((a) => assetContract(a, cfg.NETWORK) === rt.row.token)
+      // The terms this session is billed at, in its own asset: the client prices and checks against these.
+      return c.json({
+        sessionId: v.sessionId, deposit: v.deposit, signed: v.signed, consumed: v.consumed,
+        asset: asset?.code ?? null,
+        window: rt.W.toString(),
+        prices: Object.fromEntries([...rt.prices].map(([id, p]) => [id, { in1k: p.in1k.toString(), out1k: p.out1k.toString() }])),
+      })
     } catch (e) {
       return fail(c, e, log)
     }
@@ -226,7 +271,9 @@ export function createApp(d: AppDeps) {
   app.get('/v1/me', (c) => {
     try {
       const account = auth.account(c.req.header('authorization'))
-      return c.json({ ...mgr.developer(account), network: cfg.NETWORK, channelMode: d.channels.mode })
+      const assets = viewAssets()
+      const shown = shownAsset(c.req.query('asset'))
+      return c.json({ ...mgr.developer(account, shown.token), network: cfg.NETWORK, channelMode: d.channels.mode, ...(assets.length > 1 ? { assets, asset: shown.code } : {}) })
     } catch (e) {
       return fail(c, e, log)
     }
@@ -280,6 +327,8 @@ export function createApp(d: AppDeps) {
             asset: cfg.ASSET,
             providers: providerStatus(servedBackends),
           },
+          assets: viewAssets(),
+          shown: shownAsset(c.req.query('asset')),
         }),
       )
     } catch (e) {
@@ -445,11 +494,11 @@ export function createApp(d: AppDeps) {
   // Development only: a fake chain so the full flow runs without testnet.
   if (d.channels instanceof LocalChannelAdapter) {
     const local = d.channels
-    const DevChannel = z.object({ funder: z.string().default('GLOCALFUNDER'), commitmentKey: z.string(), deposit: z.string().regex(/^\d+$/) })
+    const DevChannel = z.object({ funder: z.string().default('GLOCALFUNDER'), commitmentKey: z.string(), deposit: z.string().regex(/^\d+$/), token: z.string().optional() })
     app.post('/dev/channels', async (c) => {
       try {
         const req = await body(c, DevChannel)
-        const r = local.create({ funder: req.funder, recipient: d.payee, token: cfg.TOKEN_CONTRACT, deposit: BigInt(req.deposit), commitmentKey: req.commitmentKey })
+        const r = local.create({ funder: req.funder, recipient: d.payee, token: req.token ?? cfg.TOKEN_CONTRACT, deposit: BigInt(req.deposit), commitmentKey: req.commitmentKey })
         return c.json(r)
       } catch (e) {
         return fail(c, e, log)

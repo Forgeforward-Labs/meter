@@ -122,7 +122,7 @@ class Tour {
 
   open = () => {
     const s = meter.get()
-    const min = BigInt(s.discovery?.minDeposit ?? '0')
+    const min = BigInt(s.discovery?.assets?.find((a) => a.code === s.payIn)?.minDeposit ?? s.discovery?.minDeposit ?? '0')
     const two = 20_000_000n
     void meter.open(fromBaseUnits(min > two ? min : two))
   }

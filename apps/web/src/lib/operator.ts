@@ -4,7 +4,7 @@
  * the operator's actions. All money is bigint base units or decimal strings of them.
  */
 import { useSyncExternalStore } from 'react'
-import { XLM, isNative, type ModelUpdate, type NetworkId, type OperatorOverview } from '@meter/protocol'
+import { parseAsset, XLM, isNative, type ModelUpdate, type NetworkId, type OperatorOverview } from '@meter/protocol'
 import { assetHolding } from '@meter/sdk'
 import { gatewayUrl, subscribeGateway } from './gateway'
 import { xlmBalance } from './wallet'
@@ -13,6 +13,8 @@ export interface OpState {
   gatewayUrl: string
   token: string | null
   overview: OperatorOverview | null
+  /** the asset whose figures are shown, when the gateway has several; '' = its pricing asset */
+  asset: string
   /** payee balance in the gateway's asset (XLM or USDC), base units; null = not on the network; undefined = not loaded */
   balance?: bigint | null
   /** what is in progress, for button spinners */
@@ -40,10 +42,10 @@ class OperatorStore {
 
   constructor() {
     const gw = gatewayUrl()
-    this.state = { gatewayUrl: gw, token: savedToken(gw), overview: null, busy: null, error: null, notice: null, updatedAt: null }
+    this.state = { gatewayUrl: gw, token: savedToken(gw), overview: null, asset: '', busy: null, error: null, notice: null, updatedAt: null }
     subscribeGateway(() => {
       const next = gatewayUrl()
-      this.set({ gatewayUrl: next, token: savedToken(next), overview: null, balance: undefined, error: null, notice: null })
+      this.set({ gatewayUrl: next, token: savedToken(next), overview: null, asset: '', balance: undefined, error: null, notice: null })
       if (this.poll && this.state.token) void this.refresh()
     })
   }
@@ -83,7 +85,7 @@ class OperatorStore {
     if (!t || this.state.busy) return
     this.set({ busy: 'connect', error: null })
     try {
-      const res = await this.call('/overview', {}, t)
+      const res = await this.call(this.overviewPath(), {}, t)
       if (!res.ok) throw await apiError(res)
       try { sessionStorage.setItem(tokenKey(this.state.gatewayUrl), t) } catch { /* storage unavailable */ }
       this.set({ token: t, overview: (await res.json()) as OperatorOverview, updatedAt: Date.now() })
@@ -100,11 +102,21 @@ class OperatorStore {
     this.set({ token: null, overview: null, balance: undefined, updatedAt: null })
   }
 
+  private overviewPath(): string {
+    return this.state.asset ? `/overview?asset=${encodeURIComponent(this.state.asset)}` : '/overview'
+  }
+
+  /** Show another asset's figures: totals in different assets are never added together. */
+  setAsset = (code: string) => {
+    this.set({ asset: code, balance: undefined })
+    void this.refresh()
+  }
+
   refresh = async (quiet = false) => {
     if (!this.state.token) return
     if (!quiet) this.set({ busy: this.state.busy ?? 'refresh' })
     try {
-      const res = await this.call('/overview')
+      const res = await this.call(this.overviewPath())
       if (res.status === 401 || res.status === 403) {
         const e = await apiError(res)
         this.signOut()
@@ -126,7 +138,14 @@ class OperatorStore {
     if (!o || o.channelMode !== 'stellar') return
     try {
       const network = o.network as NetworkId
-      const asset = o.asset ?? XLM
+      let asset = o.asset ?? XLM
+      if (o.shown && o.shown !== asset.code) {
+        try {
+          asset = parseAsset(o.shown, network)
+        } catch {
+          return // an asset held by old sessions only, with no known issuer: no balance to show
+        }
+      }
       // the payee's balance in what it earns: XLM, or the asset (USDC) when the gateway bills in one
       if (isNative(asset)) this.set({ balance: await xlmBalance(o.payee, network) })
       else {

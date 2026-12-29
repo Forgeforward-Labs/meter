@@ -3,7 +3,6 @@ import { MeterError, verifyCommitment, type DayUsage, type DeveloperOverview, ty
 import type { ChannelAdapter } from './channel/types'
 import type { Logger } from './logger'
 import type { SessionRow, Store } from './store'
-import type { ModelConfig } from './config'
 
 /** In-memory view of one open session. The store is the source of truth across restarts. */
 export interface GatewayStats {
@@ -11,11 +10,14 @@ export interface GatewayStats {
   closedSessions: number
   tokens: number
   commitments: number
-  /** base units consumed across all sessions */
+  /** base units consumed across all sessions in the pricing asset */
   consumed: string
   /** on-chain transactions: deploys plus closes */
   transactions: number
   latest: {
+    /** the token this session's channel holds, and its credit window in that asset */
+    token: string
+    window: string
     tokens: number
     consumed: string
     signed: string
@@ -40,7 +42,7 @@ export class SessionRuntime {
   private waiters = new Set<() => void>()
   private chain: Promise<unknown> = Promise.resolve()
 
-  constructor(readonly row: SessionRow, readonly prices: Map<string, Price>) {
+  constructor(readonly row: SessionRow, readonly prices: Map<string, Price>, readonly W: bigint) {
     this.U = BigInt(row.consumed)
     this.S = BigInt(row.signed)
     this.D = BigInt(row.deposit)
@@ -82,17 +84,25 @@ export class SessionRuntime {
   }
 }
 
+/** What a new channel holding `token` is priced at, or why it is refused. */
+export interface AssetTerms {
+  code: string
+  prices: Record<string, { in1k: string; out1k: string }>
+  window: bigint
+  minDeposit: bigint
+}
+
 export interface SessionManagerDeps {
   store: Store
   channels: ChannelAdapter
   log: Logger
   payee: string
-  token: string
-  minDeposit: bigint
+  /** terms for a channel in `token`: prices, window and minimum deposit in that asset; throws to refuse it */
+  terms: (token: string) => AssetTerms
+  /** credit window for sessions stored before per-asset windows */
+  defaultWindow: bigint
   /** reject channels whose refund waiting period is shorter (ledgers) */
   minRefundWait?: number
-  /** models new sessions are priced with; a function when they can change at runtime */
-  models: ModelConfig[] | (() => ModelConfig[])
   now?: () => number
 }
 
@@ -123,13 +133,13 @@ export class SessionManager {
       throw new MeterError('channel_mismatch', `cannot read channel: ${(e as Error).message}`)
     }
     if (info.recipient !== this.d.payee) throw new MeterError('channel_mismatch', 'channel recipient is not this gateway')
-    if (info.token !== this.d.token) throw new MeterError('channel_mismatch', 'channel token differs from the gateway token')
+    const terms = this.d.terms(info.token) // throws for a token the gateway does not accept, or one with no fresh rate
     if (info.commitmentKey !== null && info.commitmentKey !== commitmentKey) throw new MeterError('channel_mismatch', 'commitment key differs from the channel')
     if (info.refundWaitingPeriod !== null && info.refundWaitingPeriod < (this.d.minRefundWait ?? 0)) {
       throw new MeterError('channel_mismatch', `refund waiting period ${info.refundWaitingPeriod} < ${this.d.minRefundWait} ledgers`)
     }
     if (info.closing) throw new MeterError('channel_mismatch', 'channel is closing')
-    if (info.balance < this.d.minDeposit) throw new MeterError('deposit_too_low', `deposit ${info.balance} < minDeposit ${this.d.minDeposit}`)
+    if (info.balance < terms.minDeposit) throw new MeterError('deposit_too_low', `deposit ${info.balance} < minDeposit ${terms.minDeposit} (${terms.code})`)
     if (zeroSignature !== undefined) {
       let bytes: Uint8Array
       try {
@@ -140,8 +150,6 @@ export class SessionManager {
       if (!verifyCommitment(commitmentKey, bytes, zeroSignature)) throw new MeterError('commitment_invalid', 'bad signature on the zero commitment')
     }
 
-    const models = typeof this.d.models === 'function' ? this.d.models() : this.d.models
-    const prices = Object.fromEntries(models.map((m) => [m.id, { in1k: m.priceIn1k.toString(), out1k: m.priceOut1k.toString() }]))
     const t = this.now()
     const row: SessionRow = {
       id: `ses_${randomUUID().replace(/-/g, '')}`,
@@ -154,7 +162,8 @@ export class SessionManager {
       signed: '0',
       last_signature: zeroSignature?.toLowerCase() ?? null,
       status: 'open',
-      prices: JSON.stringify(prices),
+      prices: JSON.stringify(terms.prices),
+      credit_window: terms.window.toString(),
       created_at: t,
       last_activity_at: t,
       close_tx: null,
@@ -162,7 +171,7 @@ export class SessionManager {
       refunded: null,
     }
     this.d.store.insertSession(row)
-    this.d.log.info({ session: row.id, channel, deposit: row.deposit }, 'session opened')
+    this.d.log.info({ session: row.id, channel, deposit: row.deposit, asset: terms.code }, 'session opened')
     return this.get(row.id)
   }
 
@@ -178,18 +187,20 @@ export class SessionManager {
     if (!row) throw new MeterError('session_not_found', 'unknown session')
     const parsed = JSON.parse(row.prices) as Record<string, { in1k: string; out1k: string }>
     const prices = new Map(Object.entries(parsed).map(([k, v]) => [k, { in1k: BigInt(v.in1k), out1k: BigInt(v.out1k) }]))
-    const rt = new SessionRuntime(row, prices)
+    const rt = new SessionRuntime(row, prices, row.credit_window ? BigInt(row.credit_window) : this.d.defaultWindow)
     this.live.set(id, rt)
     return rt
   }
 
   /** Totals across every session, plus the most recent one (live while it streams). No keys, addresses or signatures. */
-  stats(): GatewayStats {
-    const t = this.d.store.totals()
+  stats(pricingToken?: string): GatewayStats {
+    const t = this.d.store.totals(pricingToken)
     const live = [...this.live.values()]
     const latestRow = this.d.store.latestSession()
     const rt = latestRow ? this.live.get(latestRow.id) : undefined
     const latest = latestRow && {
+      token: latestRow.token,
+      window: latestRow.credit_window ?? this.d.defaultWindow.toString(),
       tokens: this.d.store.sessionTokens(latestRow.id) + (rt?.streamingTokens ?? 0),
       consumed: (rt?.U ?? BigInt(latestRow.consumed)).toString(),
       signed: (rt?.S ?? BigInt(latestRow.signed)).toString(),
@@ -215,8 +226,9 @@ export class SessionManager {
    * What one funding account has spent here: its sessions (live figures for open ones),
    * and usage by model and by day. Signatures and commitment keys are left out.
    */
-  developer(account: string): Omit<DeveloperOverview, 'network' | 'channelMode'> {
-    const rows = this.d.store.sessionsByFunder(account)
+  developer(account: string, token?: string): Omit<DeveloperOverview, 'network' | 'channelMode'> {
+    // money in different assets is never added together: one asset's sessions at a time
+    const rows = this.d.store.sessionsByFunder(account).filter((r) => !token || r.token === token)
     const reqs = this.d.store.requestsForSessions(rows.map((r) => r.id))
     const perSession = new Map<string, { requests: number; prompt: number; completion: number; models: Set<string> }>()
     const byModel = new Map<string, { requests: number; prompt: number; completion: number; cost: bigint }>()

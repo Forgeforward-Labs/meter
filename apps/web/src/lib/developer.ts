@@ -21,6 +21,8 @@ export interface DevState {
   balance?: bigint | null
   token: AuthToken | null
   overview: DeveloperOverview | null
+  /** the asset whose figures are shown, when the gateway has several; '' = its pricing asset */
+  asset: string
   /**
    * Channels this wallet funded that still hold a deposit, read from the chain (not the
    * gateway): null = not looked yet. The funder can recover any of them alone.
@@ -63,7 +65,7 @@ class DeveloperStore {
   constructor() {
     const gw = gatewayUrl()
     const wallet = rememberedWallet()
-    this.state = { gatewayUrl: gw, gateway: 'connecting', discovery: null, wallet, token: savedToken(gw, wallet?.address), overview: null, recovery: NO_RECOVERY, busy: null, error: null, updatedAt: null }
+    this.state = { gatewayUrl: gw, gateway: 'connecting', discovery: null, wallet, token: savedToken(gw, wallet?.address), overview: null, asset: '', recovery: NO_RECOVERY, busy: null, error: null, updatedAt: null }
     subscribeGateway(() => void this.switchGateway())
   }
 
@@ -94,7 +96,7 @@ class DeveloperStore {
 
   private async switchGateway() {
     const gw = gatewayUrl()
-    this.set({ gatewayUrl: gw, discovery: null, overview: null, token: savedToken(gw, this.state.wallet?.address), gateway: 'connecting', error: null })
+    this.set({ gatewayUrl: gw, discovery: null, overview: null, asset: '', token: savedToken(gw, this.state.wallet?.address), gateway: 'connecting', error: null })
     if (this.started) await this.discover()
   }
 
@@ -186,11 +188,17 @@ class DeveloperStore {
     return fetch(`${this.state.gatewayUrl}${path}`, { ...init, headers: { ...init.headers, authorization: `Bearer ${this.state.token?.token ?? ''}` } })
   }
 
+  /** Show another asset's figures: totals in different assets are never added together. */
+  setAsset = (code: string) => {
+    this.set({ asset: code })
+    void this.refresh()
+  }
+
   refresh = async (quiet = false) => {
     if (!this.state.token) return
     if (!quiet) this.set({ busy: this.state.busy ?? 'refresh' })
     try {
-      const res = await this.authed('/v1/me')
+      const res = await this.authed(this.state.asset ? `/v1/me?asset=${encodeURIComponent(this.state.asset)}` : '/v1/me')
       if (res.status === 401) {
         this.signOut()
         this.set({ error: 'Your sign-in expired. Sign in again.' })

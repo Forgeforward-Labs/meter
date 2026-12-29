@@ -10,6 +10,7 @@ import { DailyBars } from '@/components/DailyBars'
 import { LEDGER_SECONDS, refundState, type ChannelOnChain } from '@meter/sdk'
 import { developer, usageCsv, useDeveloper } from '@/lib/developer'
 import { cn, fmtUnits, short } from '@/lib/utils'
+import { AssetTabs } from '@/components/AssetTabs'
 
 const ease = [0.16, 1, 0.3, 1] as const
 const big = (s: string | null | undefined) => BigInt(s ?? '0')
@@ -47,7 +48,8 @@ function Tile({ label, value, unit, sub, tone, children }: { label: string; valu
 }
 
 function ModelTable({ o }: { o: DeveloperOverview }) {
-  const unit = assetOf(useDeveloper().discovery).code
+  const dev = useDeveloper()
+  const unit = dev.overview?.asset ?? assetOf(dev.discovery).code
   const total = o.byModel.reduce((s, m) => s + big(m.cost), 0n)
   if (!o.byModel.length) return <p className="py-6 text-center text-sm text-muted-foreground">No requests yet.</p>
   return (
@@ -195,7 +197,7 @@ function download(o: DeveloperOverview, unit: string) {
 
 function Overview({ o }: { o: DeveloperOverview }) {
   const d = useDeveloper()
-  const unit = assetOf(d.discovery).code
+  const unit = d.overview?.asset ?? assetOf(d.discovery).code
   const testnet = o.network === 'stellar:testnet'
   const stellar = o.channelMode === 'stellar'
   const t = o.totals
@@ -433,6 +435,7 @@ export default function Dashboard() {
           </div>
           {o && (
             <div className="flex items-center gap-2">
+              <AssetTabs assets={o.assets} shown={o.asset} onPick={developer.setAsset} disabled={!!d.busy} />
               <span className="font-mono text-[10px] text-muted-foreground">{d.updatedAt ? `updated ${ago(d.updatedAt)}` : ''}</span>
               <Button size="sm" variant="outline" onClick={() => void developer.refresh()} disabled={!!d.busy}>
                 <RefreshCw className={cn(d.busy === 'refresh' && 'animate-spin')} /> Refresh

@@ -10,6 +10,7 @@ import { Logo } from '@/sections/Nav'
 import { DailyBars } from '@/components/DailyBars'
 import { operator, useOperator } from '@/lib/operator'
 import { cn, fmtUnits, short } from '@/lib/utils'
+import { AssetTabs } from '@/components/AssetTabs'
 
 const ease = [0.16, 1, 0.3, 1] as const
 const big = (s: string | null | undefined) => BigInt(s ?? '0')
@@ -71,6 +72,7 @@ function CloseIdle() {
 
 function ModelRow({ m }: { m: OperatorModel }) {
   const s = useOperator()
+  // prices are set in the pricing asset; other assets follow them at the live rate
   const unit = s.overview?.asset?.code ?? 'XLM'
   const [pin, setIn] = useState(fromBaseUnits(big(m.priceIn1k)))
   const [pout, setOut] = useState(fromBaseUnits(big(m.priceOut1k)))
@@ -128,11 +130,12 @@ function ModelRow({ m }: { m: OperatorModel }) {
 
 function ModelsCard({ o }: { o: OperatorOverview }) {
   const unit = o.asset?.code ?? 'XLM'
+  const others = (o.assets ?? []).filter((a) => a.code !== unit).map((a) => a.code)
   return (
     <Card>
       <CardHeader>
         <CardTitle>Models and prices</CardTitle>
-        <span className="font-mono text-[11px] text-muted-foreground">{unit} per 1k tokens</span>
+        <span className="font-mono text-[11px] text-muted-foreground">{unit} per 1k tokens{others.length ? ` · ${others.join(', ')} at the live rate` : ''}</span>
       </CardHeader>
       <CardContent>
         <div className="-mx-5 overflow-x-auto px-5">
@@ -158,7 +161,7 @@ function ModelsCard({ o }: { o: OperatorOverview }) {
 }
 
 function RevenueByModel({ o }: { o: OperatorOverview }) {
-  const unit = o.asset?.code ?? 'XLM'
+  const unit = o.shown ?? o.asset?.code ?? 'XLM'
   const total = o.byModel.reduce((s, m) => s + big(m.revenue), 0n)
   if (!o.byModel.length) return <p className="py-6 text-center text-sm text-muted-foreground">No requests yet.</p>
   return (
@@ -334,15 +337,16 @@ function DishonestToggle({ o }: { o: OperatorOverview }) {
 }
 
 function GatewayCard({ o }: { o: OperatorOverview }) {
-  const unit = o.asset?.code ?? 'XLM'
+  const unit = o.shown ?? o.asset?.code ?? 'XLM'
   const now = useOperator().updatedAt ?? o.startedAt
   const rows: [string, React.ReactNode][] = [
     ['payee', o.channelMode === 'stellar'
       ? <a className="inline-flex items-center gap-1 hover:text-foreground" href={explorer(o.network, 'account', o.payee)} target="_blank" rel="noreferrer">{short(o.payee, 6, 6)} <ExternalLink className="size-3" /></a>
       : <span title={o.payee}>{short(o.payee, 6, 6)} (simulated)</span>],
     ['network', `${o.network} · ${o.channelMode} channels`],
-    ['billed in', o.asset?.issuer ? `${unit} · issuer ${short(o.asset.issuer, 4, 4)}` : 'XLM (native)'],
-    ['credit window W', `${fmtUnits(big(o.window), 5)} ${unit} · ${o.windowTokens} tokens`],
+    ['priced in', o.asset?.issuer ? `${o.asset.code} · issuer ${short(o.asset.issuer, 4, 4)}` : 'XLM (native)'],
+    ...(o.assets && o.assets.length > 1 ? [['figures in', `${unit} (totals are per asset)`] as [string, React.ReactNode]] : []),
+    ['credit window W', `${fmtUnits(big(o.window), 5)} ${o.asset?.code ?? 'XLM'} · ${o.windowTokens} tokens`],
     ['idle close', `after ${duration(o.idleCloseMs)}`],
     ['up for', duration(now - o.startedAt)],
   ]
@@ -376,7 +380,7 @@ function GatewayCard({ o }: { o: OperatorOverview }) {
 
 function Overview({ o }: { o: OperatorOverview }) {
   const s = useOperator()
-  const unit = o.asset?.code ?? 'XLM'
+  const unit = o.shown ?? o.asset?.code ?? 'XLM'
   const t = o.totals
   const stellar = o.channelMode === 'stellar'
   const closed = t.sessions - t.openSessions
@@ -500,6 +504,7 @@ export default function Operator() {
           </div>
           {o && (
             <div className="flex items-center gap-2">
+              <AssetTabs assets={o.assets} shown={o.shown} onPick={operator.setAsset} disabled={!!s.busy} />
               <span className="font-mono text-[10px] text-muted-foreground">{s.updatedAt ? `updated ${new Date(s.updatedAt).toLocaleTimeString()}` : ''}</span>
               <Button size="sm" variant="outline" onClick={() => void operator.refresh()} disabled={!!s.busy}>
                 <RefreshCw className={cn(s.busy === 'refresh' && 'animate-spin')} /> Refresh

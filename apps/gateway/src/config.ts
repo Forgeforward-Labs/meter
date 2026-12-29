@@ -20,6 +20,16 @@ const ConfigObject = z.object({
   ASSET: z.string().default('XLM'),
   /** the asset's Stellar Asset Contract; derived from ASSET when unset, and must match it when set */
   TOKEN_CONTRACT: Opt,
+  /**
+   * Every asset channels may hold, comma-separated, the pricing asset first (e.g. XLM,USDC).
+   * Model prices are in the first; the others are priced at a live rate from the Stellar
+   * exchange, fixed per session when it opens. Unset = only ASSET.
+   */
+  ASSETS: Opt,
+  /** how often exchange rates are re-quoted */
+  RATE_REFRESH_MS: Int(60_000),
+  /** an asset whose last quote is older than this is not offered (opens in it are refused) */
+  RATE_MAX_AGE_MS: Int(300_000),
   CHANNEL_WASM_HASH: Opt,
   WINDOW_TOKENS: Int(256),
   METER_INTERVAL: Int(32),
@@ -78,8 +88,16 @@ const ConfigObject = z.object({
 
 export const ConfigSchema = ConfigObject.transform((c, ctx) => {
   let asset: AssetInfo
+  let assets: AssetInfo[]
   try {
     asset = parseAsset(c.ASSET, c.NETWORK)
+    const listed = c.ASSETS ? c.ASSETS.split(',').map((x) => x.trim()).filter(Boolean).map((x) => parseAsset(x, c.NETWORK)) : []
+    if (listed.length) {
+      if (c.ASSET !== 'XLM' && (listed[0]!.code !== asset.code || listed[0]!.issuer !== asset.issuer)) throw new Error('ASSETS must start with ASSET, the pricing asset')
+      asset = listed[0]!
+    }
+    assets = [asset]
+    for (const a of listed) if (!assets.some((b) => b.code === a.code && b.issuer === a.issuer)) assets.push(a)
   } catch (e) {
     ctx.addIssue({ code: 'custom', path: ['ASSET'], message: (e as Error).message })
     return z.NEVER
@@ -89,7 +107,7 @@ export const ConfigSchema = ConfigObject.transform((c, ctx) => {
     ctx.addIssue({ code: 'custom', path: ['TOKEN_CONTRACT'], message: `TOKEN_CONTRACT ${c.TOKEN_CONTRACT} is not the ${asset.code} contract on ${c.NETWORK} (${derived}); set ASSET instead` })
     return z.NEVER
   }
-  return { ...c, ASSET: asset, TOKEN_CONTRACT: derived }
+  return { ...c, ASSET: asset, ASSETS: assets, TOKEN_CONTRACT: derived }
 })
 
 export type Config = z.infer<typeof ConfigSchema>

@@ -53,10 +53,20 @@ export interface DayUsage {
 }
 
 /** GET /v1/me */
+/** An asset a dashboard can show: one the gateway accepts or one an existing session holds. */
+export interface AssetView {
+  code: string
+  token: string
+}
+
 export interface DeveloperOverview {
   account: string
   network: string
   channelMode: 'local' | 'stellar'
+  /** every figure below is in this asset; pass `?asset=CODE` for another */
+  asset?: string
+  /** the assets with figures to show (`?asset=` takes their code) */
+  assets?: AssetView[]
   totals: {
     sessions: number
     openSessions: number

@@ -6,12 +6,14 @@ import {
   METER_SESSION_HEADER,
   MeterEvent,
   allowedSlack,
+  assetOf,
   costOf,
   countPromptTokens,
   countTokens,
   loadTokenizer,
   signCommitment,
   withinTolerance,
+  type AcceptedAsset,
   type ChatMessageLike,
   type ModelPrice,
 } from '@meter/protocol'
@@ -32,6 +34,12 @@ export interface SessionLedger {
   promptTokens: number
   completionTokens: number
   status: 'open' | 'closing' | 'closed'
+  /** the asset the channel holds (XLM, USDC, …) */
+  asset: string
+  /** prices this session is billed at, per model, in its asset; fixed when it opened */
+  prices: Map<string, { in1k: bigint; out1k: bigint }>
+  /** credit window W for this session, in its asset */
+  window: bigint
 }
 
 export interface Settled {
@@ -111,12 +119,26 @@ export class MeterClient {
     return this.discovery
   }
 
-  /** Deploy a channel with `deposit` and register it with the gateway (SDK-1). */
-  async openSession(p: { deposit: bigint }): Promise<SessionLedger> {
+  /**
+   * The asset to pay in: `code` from the gateway's accepted list (XLM, USDC, …), or its
+   * pricing asset. Throws if the gateway does not accept it or has no fresh rate for it.
+   */
+  terms(d: Discovery, code?: string): AcceptedAsset {
+    const own = assetOf(d).code
+    const list: AcceptedAsset[] = d.assets ?? [{ code: own, token: d.token, models: d.models, window: d.window, minDeposit: d.minDeposit, available: true }]
+    const a = code ? list.find((x) => x.code === code) : list[0]
+    if (!a) throw new GatewayError('channel_mismatch', `this gateway does not accept ${code} (it takes ${list.map((x) => x.code).join(', ')})`, 400)
+    if (!a.available) throw new GatewayError('asset_unavailable', `${a.code} is not accepted right now: ${a.reason ?? 'no exchange rate'}`, 503)
+    return a
+  }
+
+  /** Deploy a channel with `deposit` and register it with the gateway (SDK-1). `asset` picks what to pay in. */
+  async openSession(p: { deposit: bigint; asset?: string }): Promise<SessionLedger> {
     // The tokenizer (~2 MB) loads alongside discovery, only once a session is wanted.
     const [d] = await Promise.all([this.discovery ?? this.discover(), loadTokenizer()])
-    if (p.deposit < BigInt(d.minDeposit)) throw new GatewayError('deposit_too_low', `minimum deposit is ${d.minDeposit}`, 400)
-    const opened = await this.o.opener.open({ deposit: p.deposit, recipient: d.payee, token: d.token, commitmentKey: this.commitmentKey.publicKey(), discovery: d })
+    const a = this.terms(d, p.asset)
+    if (p.deposit < BigInt(a.minDeposit)) throw new GatewayError('deposit_too_low', `minimum deposit is ${a.minDeposit} (${a.code})`, 400)
+    const opened = await this.o.opener.open({ deposit: p.deposit, recipient: d.payee, token: a.token, commitmentKey: this.commitmentKey.publicKey(), discovery: d })
     const res = await this.f(`${this.gatewayUrl}/v1/sessions`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
@@ -124,8 +146,13 @@ export class MeterClient {
       body: JSON.stringify({ channel: opened.channel, commitmentKey: this.commitmentKey.publicKey(), zeroSignature: signCommitment(this.commitmentKey, opened.channel, 0n, d.network) }),
     })
     if (!res.ok) throw await apiError(res)
-    const body = (await res.json()) as { sessionId: string; deposit: string }
-    this.ledger = { sessionId: body.sessionId, channel: opened.channel, deployTx: opened.txHash, deposit: BigInt(body.deposit), U: 0n, S: 0n, promptTokens: 0, completionTokens: 0, status: 'open' }
+    const body = (await res.json()) as { sessionId: string; deposit: string; asset?: string | null; window?: string; prices?: Record<string, { in1k: string; out1k: string }> }
+    // The gateway states the prices it locked for this session; refuse any above what the guard allows.
+    const quoted = body.prices
+      ? Object.entries(body.prices).map(([id, x]) => ({ id, priceIn1k: x.in1k, priceOut1k: x.out1k }))
+      : a.models
+    const prices = new Map(quoted.map((m) => [m.id, { in1k: BigInt(m.priceIn1k), out1k: BigInt(m.priceOut1k) }]))
+    this.ledger = { sessionId: body.sessionId, channel: opened.channel, deployTx: opened.txHash, deposit: BigInt(body.deposit), U: 0n, S: 0n, promptTokens: 0, completionTokens: 0, status: 'open', asset: body.asset ?? a.code, prices, window: BigInt(body.window ?? a.window) }
     this.pendingTarget = 0n
     return this.ledger
   }
@@ -135,8 +162,10 @@ export class MeterClient {
     return this.ledger
   }
 
+  /** This session's price for `model`, checked against the guard before anything is signed. */
   private price(model: string): ModelPrice {
-    const m = this.discovery?.models.find((x) => x.id === model)
+    const p = this.ledger?.prices.get(model)
+    const m: ModelPrice | undefined = p ? { id: model, priceIn1k: p.in1k.toString(), priceOut1k: p.out1k.toString() } : this.discovery?.models.find((x) => x.id === model)
     if (!m) throw new GatewayError('model_not_found', `unknown model ${model}`, 404)
     this.guard.checkPrice(m)
     return m

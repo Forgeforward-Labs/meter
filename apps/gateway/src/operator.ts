@@ -16,6 +16,12 @@ export interface OperatorDeps {
   /** backend name serving a model id */
   backendOf: (model: string) => string
   base: Pick<OperatorOverview, 'payee' | 'network' | 'channelMode' | 'startedAt' | 'window' | 'windowTokens' | 'idleCloseMs' | 'overreportPct' | 'providers' | 'asset'>
+  /**
+   * The assets to show figures for (accepted, plus any an existing session holds), and the one
+   * shown. Money in different assets is never added together: every total is for `shown` only.
+   */
+  assets?: { code: string; token: string }[]
+  shown?: { code: string; token: string }
 }
 
 const byBigDesc = <T>(key: (x: T) => bigint) => (a: T, b: T) => (key(b) > key(a) ? 1 : key(b) < key(a) ? -1 : 0)
@@ -24,7 +30,10 @@ export function operatorOverview(d: OperatorDeps): OperatorOverview {
   let consumed = 0n, settled = 0n, pending = 0n, unsigned = 0n, openDeposits = 0n
   let open = 0, closed = 0
   const funders = new Set<string>()
-  for (const r of d.store.sessionLedger()) {
+  const token = d.shown?.token
+  const ids = new Set<string>()
+  for (const r of d.store.sessionLedger(token)) {
+    ids.add(r.id)
     const rt = d.mgr.peek(r.id)
     const U = rt?.U ?? BigInt(r.consumed)
     const S = rt?.S ?? BigInt(r.signed)
@@ -47,6 +56,7 @@ export function operatorOverview(d: OperatorDeps): OperatorOverview {
   const models = new Map<string, { requests: number; prompt: number; completion: number; revenue: bigint }>()
   const perSession = new Map<string, { requests: number; tokens: number }>()
   for (const r of d.store.allRequests()) {
+    if (token && !ids.has(r.session_id)) continue
     const cost = BigInt(r.cost)
     requests++
     promptTokens += r.prompt_tokens
@@ -74,7 +84,7 @@ export function operatorOverview(d: OperatorDeps): OperatorOverview {
     .sort(byBigDesc(([, m]) => m.revenue))
     .map(([model, m]) => ({ model, backend: d.backendOf(model), requests: m.requests, promptTokens: m.prompt, completionTokens: m.completion, revenue: m.revenue.toString() }))
 
-  const sessions: OperatorSession[] = d.store.recentSessions(100).map((row) => {
+  const sessions: OperatorSession[] = d.store.recentSessions(100, token).map((row) => {
     const rt = d.mgr.peek(row.id)
     const u = perSession.get(row.id)
     return {
@@ -98,6 +108,7 @@ export function operatorOverview(d: OperatorDeps): OperatorOverview {
 
   return {
     ...d.base,
+    ...(d.assets && d.assets.length > 1 && d.shown ? { assets: d.assets, shown: d.shown.code } : {}),
     totals: {
       sessions: open + closed,
       openSessions: open,

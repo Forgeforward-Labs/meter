@@ -14,6 +14,8 @@ export const ERROR_STATUS = {
   settlement_failed: 502,
   unauthorized: 401,
   forbidden: 403,
+  /** an accepted asset with no fresh exchange rate: try again shortly, or pay in another */
+  asset_unavailable: 503,
 } as const
 
 export type ErrorCode = keyof typeof ERROR_STATUS

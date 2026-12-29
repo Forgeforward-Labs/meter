@@ -19,7 +19,7 @@ export type MeterYield =
   | { type: 'meter'; event: MeterEvent }
 
 export interface MeterSettings {
-  /** credit window in base units */
+  /** credit window in base units of the pricing asset (each session has its own, in its asset) */
   window: bigint
   /** output tokens between meter events */
   interval: number
@@ -54,14 +54,14 @@ export interface Prepared {
  * Count prompt tokens and reserve their cost. Throws 402 with the cumulative amount
  * the client must sign when the prompt alone would push U - S past W.
  */
-export function prepare(rt: SessionRuntime, input: CompletionInput, s: MeterSettings): Prepared {
+export function prepare(rt: SessionRuntime, input: CompletionInput, _s: MeterSettings): Prepared {
   if (rt.status !== 'open') throw new MeterError('session_closing', 'session is closing')
   const price = rt.prices.get(input.model)
   if (!price) throw new MeterError('model_not_found', `unknown model ${input.model}`)
   const promptTokens = countPromptTokens(input.messages)
   const promptCost = costOf(promptTokens, price.in1k)
   const nextU = rt.U + promptCost
-  const a = admit({ U: rt.U, S: rt.S, D: rt.D, W: s.window }, nextU)
+  const a = admit({ U: rt.U, S: rt.S, D: rt.D, W: rt.W }, nextU)
   if (!a.ok) {
     if (a.reason === 'deposit') throw new MeterError('payment_required', 'deposit exhausted: top up or close the session')
     throw new MeterError('payment_required', 'sign the required cumulative amount and retry', { required: nextU })
@@ -137,7 +137,7 @@ export async function* metered(
           finish = 'stop'
           break outer
         }
-        const a = admit({ U: rt.U, S: rt.S, D: rt.D, W: s.window }, rt.U + add)
+        const a = admit({ U: rt.U, S: rt.S, D: rt.D, W: rt.W }, rt.U + add)
         if (a.ok) break
         if (a.reason === 'deposit' || s.pauseMs === 0) {
           finish = FINISH_PAYMENT_REQUIRED
@@ -155,7 +155,7 @@ export async function* metered(
             break outer
           }
           // a commitment may have arrived exactly at the deadline
-          if (admit({ U: rt.U, S: rt.S, D: rt.D, W: s.window }, rt.U + add).ok) break
+          if (admit({ U: rt.U, S: rt.S, D: rt.D, W: rt.W }, rt.U + add).ok) break
           finish = FINISH_PAYMENT_REQUIRED
           deps.log.warn({ session: rt.id }, 'stream aborted: payment_required')
           break outer

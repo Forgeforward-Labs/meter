@@ -47,3 +47,34 @@ export function assetContract(a: AssetInfo, network: NetworkId): string {
 export function assetOf(d: Pick<Discovery, 'asset'> | null | undefined): AssetInfo {
   return d?.asset ?? XLM
 }
+
+/**
+ * How many units of an accepted asset one unit of the pricing asset is worth, as an exact
+ * ratio of base units: `amount` in the pricing asset is `convert(amount, rate)` in this one.
+ * A live rate comes from the Stellar exchange: `num` base units of the asset sell for `den`
+ * base units of the pricing asset, which is what the gateway could get for what it is paid.
+ */
+export interface Rate {
+  num: string
+  den: string
+  /** when it was quoted, ms since the epoch */
+  at: number
+}
+
+export const PARITY: Rate = { num: '1', den: '1', at: 0 }
+
+/** `amount` (pricing asset) in the other asset, rounded up to a whole base unit. */
+export function convert(amount: bigint, rate: Pick<Rate, 'num' | 'den'>): bigint {
+  const num = BigInt(rate.num)
+  const den = BigInt(rate.den)
+  if (num <= 0n || den <= 0n) throw new RangeError('rate must be positive')
+  return (amount * num + den - 1n) / den
+}
+
+/** 1 unit of the pricing asset in the other asset, as a decimal string with 7 places (display only). */
+export function rateText(rate: Pick<Rate, 'num' | 'den'>): string {
+  const per = (10_000_000n * BigInt(rate.num)) / BigInt(rate.den)
+  const whole = per / 10_000_000n
+  const frac = (per % 10_000_000n).toString().padStart(7, '0')
+  return `${whole}.${frac}`
+}

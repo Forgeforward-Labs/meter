@@ -14,8 +14,10 @@ export interface SessionRow {
   signed: string
   last_signature: string | null
   status: SessionStatus
-  /** JSON {modelId: {in1k, out1k}} fixed at open */
+  /** JSON {modelId: {in1k, out1k}} fixed at open, in the channel's asset */
   prices: string
+  /** credit window W in the channel's asset, fixed at open; null = the gateway's window (sessions from before assets) */
+  credit_window: string | null
   created_at: number
   last_activity_at: number
   close_tx: string | null
@@ -60,6 +62,7 @@ CREATE TABLE IF NOT EXISTS sessions (
   last_signature TEXT,
   status TEXT NOT NULL,
   prices TEXT NOT NULL,
+  credit_window TEXT,
   created_at INTEGER NOT NULL,
   last_activity_at INTEGER NOT NULL,
   close_tx TEXT,
@@ -115,6 +118,9 @@ export class Store {
     // Durability: a commitment acknowledged to the client must survive a crash (NF-4).
     this.db.pragma('synchronous = FULL')
     this.db.exec(SCHEMA)
+    // databases from before per-asset windows
+    const cols = this.db.prepare('PRAGMA table_info(sessions)').all() as { name: string }[]
+    if (!cols.some((c) => c.name === 'credit_window')) this.db.exec('ALTER TABLE sessions ADD COLUMN credit_window TEXT')
   }
 
   setPrices(rows: { model: string; in1k: bigint; out1k: bigint; backend: string }[]): void {
@@ -128,8 +134,8 @@ export class Store {
   insertSession(s: SessionRow): void {
     this.db
       .prepare(
-        `INSERT INTO sessions (id, channel, funder, commitment_pubkey, token, deposit, consumed, signed, last_signature, status, prices, created_at, last_activity_at, close_tx, paid, refunded)
-         VALUES (@id, @channel, @funder, @commitment_pubkey, @token, @deposit, @consumed, @signed, @last_signature, @status, @prices, @created_at, @last_activity_at, @close_tx, @paid, @refunded)`,
+        `INSERT INTO sessions (id, channel, funder, commitment_pubkey, token, deposit, consumed, signed, last_signature, status, prices, credit_window, created_at, last_activity_at, close_tx, paid, refunded)
+         VALUES (@id, @channel, @funder, @commitment_pubkey, @token, @deposit, @consumed, @signed, @last_signature, @status, @prices, @credit_window, @created_at, @last_activity_at, @close_tx, @paid, @refunded)`,
       )
       .run(s)
   }
@@ -175,8 +181,9 @@ export class Store {
       .run(r)
   }
 
-  totals(): { sessions: number; closed: number; tokens: number; commitments: number; consumed: bigint } {
-    const sessions = this.db.prepare('SELECT consumed, status FROM sessions').all() as { consumed: string; status: string }[]
+  /** `consumed` adds only sessions in `token` (when given): money in different assets is never summed. */
+  totals(token?: string): { sessions: number; closed: number; tokens: number; commitments: number; consumed: bigint } {
+    const sessions = this.db.prepare('SELECT consumed, status, token FROM sessions').all() as { consumed: string; status: string; token: string }[]
     const tokens = (this.db.prepare('SELECT COALESCE(SUM(prompt_tokens + completion_tokens), 0) AS n FROM requests').get() as { n: number }).n
     const commitments = (this.db.prepare('SELECT COUNT(*) AS n FROM commitments').get() as { n: number }).n
     return {
@@ -184,7 +191,7 @@ export class Store {
       closed: sessions.filter((r) => r.status === 'closed').length,
       tokens,
       commitments,
-      consumed: sessions.reduce((sum, r) => sum + BigInt(r.consumed), 0n),
+      consumed: sessions.filter((r) => !token || r.token === token).reduce((sum, r) => sum + BigInt(r.consumed), 0n),
     }
   }
 
@@ -212,13 +219,21 @@ export class Store {
   }
 
   /** Most recent sessions, any funder. */
-  recentSessions(limit = 100): SessionRow[] {
-    return this.db.prepare('SELECT * FROM sessions ORDER BY created_at DESC LIMIT ?').all(limit) as SessionRow[]
+  recentSessions(limit = 100, token?: string): SessionRow[] {
+    return (token
+      ? this.db.prepare('SELECT * FROM sessions WHERE token = ? ORDER BY created_at DESC LIMIT ?').all(token, limit)
+      : this.db.prepare('SELECT * FROM sessions ORDER BY created_at DESC LIMIT ?').all(limit)) as SessionRow[]
   }
 
   /** Every session's money columns and status, for totals. */
-  sessionLedger(): Pick<SessionRow, 'id' | 'funder' | 'status' | 'deposit' | 'consumed' | 'signed' | 'paid' | 'refunded'>[] {
-    return this.db.prepare('SELECT id, funder, status, deposit, consumed, signed, paid, refunded FROM sessions').all() as Pick<SessionRow, 'id' | 'funder' | 'status' | 'deposit' | 'consumed' | 'signed' | 'paid' | 'refunded'>[]
+  sessionLedger(token?: string): Pick<SessionRow, 'id' | 'funder' | 'status' | 'deposit' | 'consumed' | 'signed' | 'paid' | 'refunded' | 'token'>[] {
+    const cols = 'SELECT id, funder, status, deposit, consumed, signed, paid, refunded, token FROM sessions'
+    return (token ? this.db.prepare(`${cols} WHERE token = ?`).all(token) : this.db.prepare(cols).all()) as Pick<SessionRow, 'id' | 'funder' | 'status' | 'deposit' | 'consumed' | 'signed' | 'paid' | 'refunded' | 'token'>[]
+  }
+
+  /** Every token an existing session holds. */
+  heldTokens(): string[] {
+    return (this.db.prepare('SELECT DISTINCT token FROM sessions').all() as { token: string }[]).map((r) => r.token)
   }
 
   /** Every request's usage, streamed (no full copy in memory). */

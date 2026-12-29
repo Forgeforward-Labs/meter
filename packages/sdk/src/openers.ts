@@ -32,7 +32,7 @@ export function devChannelOpener(gatewayUrl: string, fetchImpl: typeof fetch = f
       const res = await fetchImpl(`${normalizeGatewayUrl(gatewayUrl)}/dev/channels`, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ commitmentKey: p.commitmentKey, deposit: p.deposit.toString(), ...(opts.funder ? { funder: opts.funder } : {}) }),
+        body: JSON.stringify({ commitmentKey: p.commitmentKey, deposit: p.deposit.toString(), token: p.token, ...(opts.funder ? { funder: opts.funder } : {}) }),
       })
       if (!res.ok) throw new Error(`dev channel open failed: ${res.status} ${await res.text()}`)
       return (await res.json()) as OpenedChannel
