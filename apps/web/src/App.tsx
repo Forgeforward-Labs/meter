@@ -8,7 +8,7 @@ const Operator = lazy(() => import('@/pages/Operator'))
 function useHashRoute() {
   const read = () => {
     const h = window.location.hash
-    return h === '#console' ? 'console' : h === '#dashboard' ? 'dashboard' : h === '#operator' ? 'operator' : 'landing'
+    return h === '#console' || h === '#tour' ? 'console' : h === '#dashboard' ? 'dashboard' : h === '#operator' ? 'operator' : 'landing'
   }
   const [route, setRoute] = useState(read)
   useEffect(() => {

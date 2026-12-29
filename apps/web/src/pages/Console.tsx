@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
-import { ArrowLeft, ArrowUp, ChevronDown, Receipt, ExternalLink, LayoutDashboard, Loader2, LogOut, RotateCcw, Server, ShieldAlert, ShieldCheck, Wallet } from 'lucide-react'
+import { ArrowLeft, ArrowUp, ChevronDown, Compass, Receipt, ExternalLink, LayoutDashboard, Loader2, LogOut, RotateCcw, Server, ShieldAlert, ShieldCheck, Wallet } from 'lucide-react'
 import { TOLERANCE_MIN_TOKENS, TOLERANCE_PCT } from '@meter/protocol'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
@@ -12,6 +12,8 @@ import { explorerUrl, meter, providerOf, useMeter, type Message, type LogKind } 
 import { cn, fmtUnits, short } from '@/lib/utils'
 import { AGENTS, LANGUAGES } from '@/lib/agents'
 import { bill as makeBill, type BillLine } from '@/lib/bill'
+import { tour, useTour } from '@/lib/tour'
+import { TourStrip } from '@/components/TourStrip'
 import { DEFAULT_GATEWAY_URL, isDefaultGateway } from '@/lib/gateway'
 
 const ease = [0.16, 1, 0.3, 1] as const
@@ -354,16 +356,27 @@ function BillRow({ label, l }: { label: string; l: BillLine }) {
 
 /** The answer's bill, line by line, worked out from the gateway's prices and counts, next to the client's own count. */
 function AnswerBill({ m }: { m: Message }) {
-  const [open, setOpen] = useState(false)
+  const [own, setOpen] = useState(false)
+  const t = useTour()
+  const open = own || t.billFor === m.id
+  const ref = useRef<HTMLDivElement>(null)
+  // the tour opened this bill: bring it into view in the chat
+  useEffect(() => {
+    if (t.billFor === m.id) ref.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
+  }, [t.billFor, m.id])
   if (!m.billing || (m.billing.gwPrompt === 0 && m.promptTokens === 0)) return null
   const b = makeBill({ ...m.billing, ownPrompt: m.promptTokens, ownCompletion: m.completionTokens })
   const live = m.status === 'streaming' || m.status === 'paused'
   const extra = b.prompt.tokens - b.prompt.own + b.completion.tokens - b.completion.own
   return (
-    <div className="mt-1.5 font-mono text-[11px]">
+    <div ref={ref} className="mt-1.5 scroll-mb-4 font-mono text-[11px]">
       <button
         type="button"
-        onClick={() => setOpen((o) => !o)}
+        onClick={() => {
+          if (t.billFor === m.id) tour.hideBill()
+          setOpen(!open)
+          if (!open) tour.sawBill()
+        }}
         aria-expanded={open}
         className="inline-flex items-center gap-1.5 text-muted-foreground transition-colors hover:text-foreground"
       >
@@ -689,7 +702,15 @@ function GatewayPicker() {
 
 export default function Console() {
   const s = useMeter()
-  useEffect(() => { window.scrollTo(0, 0); void meter.connect() }, [])
+  useEffect(() => {
+    window.scrollTo(0, 0)
+    void meter.connect()
+    if (window.location.hash === '#tour') {
+      tour.start()
+      history.replaceState(null, '', '#console')
+    }
+  }, [])
+  const t = useTour()
   return (
     <div className="flex min-h-screen flex-col lg:h-screen">
       <header className="flex items-center justify-between gap-4 border-b border-border px-4 py-3 sm:px-6">
@@ -701,6 +722,11 @@ export default function Console() {
           <span className="hidden font-mono text-xs text-muted-foreground sm:inline">/ console</span>
         </div>
         <div className="flex items-center gap-2">
+          {!t.active && (
+            <button onClick={tour.start} className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 font-mono text-[11px] text-muted-foreground transition-colors hover:bg-muted hover:text-foreground" title="A one-minute walkthrough of every guarantee">
+              <Compass className="size-3.5" /><span className="hidden sm:inline">guided tour</span>
+            </button>
+          )}
           <a href="#dashboard" className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 font-mono text-[11px] text-muted-foreground transition-colors hover:bg-muted hover:text-foreground" title="Developer dashboard">
             <LayoutDashboard className="size-3.5" /><span className="hidden sm:inline">dashboard</span>
           </a>
@@ -708,6 +734,7 @@ export default function Console() {
           {s.mode && <Badge variant="primary">{s.mode === 'stellar' ? 'stellar testnet' : 'local chain'}</Badge>}
         </div>
       </header>
+      <TourStrip />
       <motion.main
         initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={{ duration: 0.5 }}
         className="grid min-h-0 flex-1 grid-cols-[minmax(0,1fr)] gap-4 p-4 sm:p-6 lg:grid-cols-[minmax(0,1fr)_380px]"

@@ -40,6 +40,7 @@ const ai = new OpenAI({ baseURL: meter.baseURL, apiKey: 'x', fetch: meter.fetch 
 
 ### Web app (`apps/web`)
 - **Landing page** with the gateway's live numbers.
+- **Guided tour (`#tour`, the landing page's "Try it in 60 seconds"):** a strip above the console walks through every guarantee, one button per step: open a 2 XLM channel, ask a question, read its bill, stop paying mid-answer (a long question with signing switched off as it streams, so the gateway pauses at the credit window), pay again (the answer resumes; wait past `PAUSE_TIMEOUT_MS` and it ends with `payment_required` instead), and close with one transaction. Doing a step by hand counts too. It ends with what was paid, refunded and how many transactions it took; **guided tour** in the console header starts it again.
 - **Console (`#console`):** chat with a live cost meter, a channel panel, a stop-paying switch, explorer links, and Markdown answers with highlighted code. Also:
   - agent presets, a model picker grouped by provider, and a reply-language choice;
   - a gateway picker to switch to another gateway, locked while a channel is open;

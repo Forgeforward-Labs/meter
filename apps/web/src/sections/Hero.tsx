@@ -27,11 +27,11 @@ export function Hero() {
             channels. Deposit once, stream tokens against it, and close with a single transaction.
           </p>
           <div className="flex shrink-0 flex-wrap gap-3">
-            <Button href="#console" size="lg">
-              Try the console
+            <Button href="#tour" size="lg">
+              Try it in 60 seconds
               <ArrowRight />
             </Button>
-            <Button href="#how" size="lg" variant="outline">How it works</Button>
+            <Button href="#console" size="lg" variant="outline">Open the console</Button>
           </div>
         </motion.div>
         <motion.div {...enter(0.12)} className="mt-12">
