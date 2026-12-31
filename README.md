@@ -14,6 +14,7 @@ const ai = new OpenAI({ baseURL: meter.baseURL, apiKey: 'x', fetch: meter.fetch 
 - **Exact money math:** all amounts are whole-number base units, never floats. Cost is the token count times the price per 1k, rounded up.
 - **Commitments:** each one is the running total the agent has agreed to pay, signed by the agent. The byte format matches `@stellar/mpp`, so it lines up with the on-chain contract.
 - **Credit window:** the gateway serves at most a fixed amount of unpaid usage before it needs a new commitment.
+- **Signed receipts:** the receipt format, its signing bytes, and `auditReceipt`, the checks anyone can run on one.
 - **Shared types and errors** used by every other package.
 
 ### Gateway (`apps/gateway`)
@@ -29,12 +30,14 @@ const ai = new OpenAI({ baseURL: meter.baseURL, apiKey: 'x', fetch: meter.fetch 
 - **Operator API:** off unless `ADMIN_TOKEN` is set. It reports revenue and sessions, closes one channel or all idle ones, and pauses models or changes prices. Price changes are stored and reach new sessions only.
 - **Dishonest-gateway demo:** a switch (`DISHONEST_OVERREPORT_PCT` or the operator dashboard, refused on pubnet) makes the gateway over-report and bill inflated token counts, to show the SDK refusing to pay. See [Dishonest gateway](docs/protocol.md#dishonest-gateway).
 - **Rate limits:** session opens and chat requests per client IP, chat requests per session, and requests in flight per session and across the gateway, which caps what an upstream model can bill. Over a limit the gateway answers 429 with `Retry-After`. Set `TRUST_PROXY=true` behind a reverse proxy, so the limits key on the address the proxy saw rather than an `X-Forwarded-For` the caller wrote. Settings are in `.env.example`.
+- **Signed receipts:** every answer gets a receipt signed with the payee key, the key of the Stellar account the gateway announces and its channels pay out to, so no new key is needed to trust it. It states the model, prices, prompt and completion tokens, the cost, the session's running total after it, and sha256 hashes of the prompt and the answer. It names the conversation only by those hashes, so it can be shared without it. The receipt is stored with the request before the final meter event carries it to the client. `GET /v1/receipts/:id` and `GET /v1/sessions/:id/receipts` return them later. A receipt shows what the gateway charged, and the gateway cannot deny it later. Whether the charge was fair is what a recount of the text shows, and a dishonest gateway's receipt is evidence against it.
 - **Discovery:** `/.well-known/meter` lists the payee, network, asset, models and prices.
 
 ### SDK (`packages/sdk`)
 - **One wrapper for the OpenAI SDK:** `MeterClient` wraps its `fetch` and handles signing, the 402 retry and closing.
 - **Guard:** a budget cap, a maximum price per token, and the payees the agent agrees to pay.
 - **Token-count check:** the agent counts tokens itself and signs only claims within 2% or 8 tokens of its own count. Past that it raises `OverReportError` with both counts, refuses to sign and closes the channel with the last honest commitment.
+- **Receipt checks:** on each final meter event the SDK checks the receipt: the signature, that the signer is the gateway's payee, the hashes of what it sent and received, the token counts and the arithmetic. `onReceipt` gets each receipt with the text it covers and the results.
 - **Any gateway:** `gatewayUrl` can point at a self-hosted gateway, including one behind a path prefix. Only that gateway's completions are metered; other requests pass through untouched.
 
 ### Contract (`contracts/one-way-channel`)
@@ -47,8 +50,9 @@ const ai = new OpenAI({ baseURL: meter.baseURL, apiKey: 'x', fetch: meter.fetch 
   - agent presets, a model picker grouped by provider, and a reply-language choice;
   - a gateway picker to switch to another gateway, locked while a channel is open;
   - an **Audit** panel with your token count next to the gateway's, and a banner with the refund and close transaction when the client catches an over-report;
-  - a **Bill** under every answer: prompt and completion tokens times the model's price, each rounded up to a whole base unit, the total, how much the gateway's running total actually rose, and whether your client counted the same tokens;
+  - a **Bill** under every answer: prompt and completion tokens times the model's price, each rounded up to a whole base unit, the total, how much the gateway's running total actually rose, and whether your client counted the same tokens. It ends with the gateway's signed receipt for that answer, with links to verify it or download it;
   - browser wallets (Freighter, xBull, Albedo, LOBSTR, Hana, Rabet) fund the channel and receive the refund.
+- **Verify page (`#verify`):** checks a receipt from the console, a saved file or a request id. Everything runs in the browser. It checks the signature, that the signer is the gateway's payee, the answer and prompt hashes, a recount of the tokens and the arithmetic. It then checks the session: every receipt is signed, their costs add up to each running total in turn, and the close paid what they add up to. Changing one number in a receipt fails the signature.
 - **Developer dashboard (`#dashboard`):** wallet sign-in, balance with a testnet Friendbot button, spend per day and per model, channels with Close, and a CSV export.
 - **Operator dashboard (`#operator`):** opened with the admin token. XLM settled and still owed, the payee balance, earnings per day and per model, every session with Close and Close idle, models that can be paused or repriced, and the dishonest-demo switch.
 

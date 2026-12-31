@@ -37,6 +37,8 @@ export interface RequestRow {
   finish_reason: string
   started_at: number
   ended_at: number
+  /** the signed receipt as JSON; null when the gateway has no signing key or the row predates receipts */
+  receipt?: string | null
 }
 
 export interface ModelOverrideRow {
@@ -87,7 +89,8 @@ CREATE TABLE IF NOT EXISTS requests (
   signed_after TEXT NOT NULL,
   finish_reason TEXT NOT NULL,
   started_at INTEGER NOT NULL,
-  ended_at INTEGER NOT NULL
+  ended_at INTEGER NOT NULL,
+  receipt TEXT
 );
 CREATE TABLE IF NOT EXISTS prices (
   model TEXT PRIMARY KEY,
@@ -121,6 +124,9 @@ export class Store {
     // databases from before per-asset windows
     const cols = this.db.prepare('PRAGMA table_info(sessions)').all() as { name: string }[]
     if (!cols.some((c) => c.name === 'credit_window')) this.db.exec('ALTER TABLE sessions ADD COLUMN credit_window TEXT')
+    // databases from before receipts
+    const reqCols = this.db.prepare('PRAGMA table_info(requests)').all() as { name: string }[]
+    if (!reqCols.some((c) => c.name === 'receipt')) this.db.exec('ALTER TABLE requests ADD COLUMN receipt TEXT')
   }
 
   setPrices(rows: { model: string; in1k: bigint; out1k: bigint; backend: string }[]): void {
@@ -175,10 +181,22 @@ export class Store {
   insertRequest(r: RequestRow): void {
     this.db
       .prepare(
-        `INSERT INTO requests (id, session_id, model, prompt_tokens, completion_tokens, cost, consumed_after, signed_after, finish_reason, started_at, ended_at)
-         VALUES (@id, @session_id, @model, @prompt_tokens, @completion_tokens, @cost, @consumed_after, @signed_after, @finish_reason, @started_at, @ended_at)`,
+        `INSERT INTO requests (id, session_id, model, prompt_tokens, completion_tokens, cost, consumed_after, signed_after, finish_reason, started_at, ended_at, receipt)
+         VALUES (@id, @session_id, @model, @prompt_tokens, @completion_tokens, @cost, @consumed_after, @signed_after, @finish_reason, @started_at, @ended_at, @receipt)`,
       )
-      .run(r)
+      .run({ ...r, receipt: r.receipt ?? null })
+  }
+
+  /** A request's signed receipt, as stored (JSON), or null. */
+  receipt(requestId: string): string | null {
+    const row = this.db.prepare('SELECT receipt FROM requests WHERE id = ?').get(requestId) as { receipt: string | null } | undefined
+    return row?.receipt ?? null
+  }
+
+  /** Every signed receipt of a session, oldest first. */
+  sessionReceipts(sessionId: string): string[] {
+    const rows = this.db.prepare('SELECT receipt FROM requests WHERE session_id = ? AND receipt IS NOT NULL ORDER BY ended_at, rowid').all(sessionId) as { receipt: string }[]
+    return rows.map((r) => r.receipt)
   }
 
   /** `consumed` adds only sessions in `token` (when given): money in different assets is never summed. */

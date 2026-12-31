@@ -9,6 +9,7 @@ import { Switch } from '@/components/ui/switch'
 import { Logo } from '@/sections/Nav'
 import { Markdown } from '@/components/Markdown'
 import { explorerUrl, meter, providerOf, useMeter, type Message, type LogKind, useUnit } from '@/lib/meterStore'
+import { downloadReceipt, openInVerifier } from '@/lib/receipt'
 import { cn, fmtUnits, short } from '@/lib/utils'
 import { AGENTS, LANGUAGES } from '@/lib/agents'
 import { bill as makeBill, type BillLine } from '@/lib/bill'
@@ -475,6 +476,16 @@ function AnswerBill({ m }: { m: Message }) {
                   : `Your client counted ${n(b.prompt.own)} + ${n(b.completion.own)} tokens and refused to sign more.`}
             </li>
           </ul>
+          {m.receipt && (
+            <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-border/60 pt-2">
+              <span className={cn('inline-flex items-center gap-1.5', m.receipt.ok ? 'text-signed' : 'text-danger')}>
+                {m.receipt.ok ? <ShieldCheck className="size-3.5" /> : <ShieldAlert className="size-3.5" />}
+                {m.receipt.ok ? 'Signed receipt · checks out' : 'Signed receipt · does not check out'}
+              </span>
+              <button type="button" className="text-primary hover:underline" onClick={() => openInVerifier(m.receipt!.bundle)}>Verify receipt</button>
+              <button type="button" className="text-muted-foreground hover:text-foreground" onClick={() => downloadReceipt(m.receipt!.bundle)}>Download</button>
+            </div>
+          )}
         </div>
       )}
     </div>

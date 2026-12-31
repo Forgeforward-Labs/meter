@@ -44,6 +44,20 @@ It binds the channel, network and amount, so a commitment cannot be replayed els
 | Forged / replayed / lower / over-deposit commitments rejected | › adversarial |
 | Restart keeps the last verified `S` | › durability; `pnpm demo:crash` (a real gateway process killed with SIGKILL mid-answer on testnet) |
 | Exactly 2 chain transactions per session | › full metered session |
+| Every answer has a receipt signed by the payee key; receipts add up to the session total and the close | `apps/gateway/test/receipts.test.ts` |
+| A changed receipt fails its signature; a different answer fails its hash | › receipts |
+
+## Receipts
+
+The gateway signs a receipt for each answer with its payee key. Fields, in this order: `v`, `gateway` (the signer, the payee account), `network`, `channel`, `token`, `session`, `request`, `model`, `priceIn1k`, `priceOut1k`, `promptTokens`, `completionTokens`, `cost`, `consumedAfter`, `promptHash`, `answerHash`, `finish`, `at`.
+
+- **Signed bytes:** the UTF-8 JSON array `["meter-receipt", v, gateway, …, at]`, with fields in the order above. This avoids depending on object key order. The signature is ed25519 by the payee key, as 64 bytes of hex.
+- **`answerHash`:** sha256 of the answer text the gateway sent.
+- **`promptHash`:** sha256 of `JSON.stringify(messages.map(m => [m.role, text(m.content)]))`, the same text the prompt is counted from.
+- **`cost`:** `ceil(promptTokens × priceIn1k / 1000) + ceil(completionTokens × priceOut1k / 1000)`. A model that failed before answering is charged less, as little as nothing.
+- **Running totals:** each receipt's `consumedAfter` is the previous one plus its `cost`. The close pays at most the last one. When the client signed every final event, it pays exactly that.
+
+`auditReceipt` in `@meter/protocol` runs these checks, and the SDK and the verify page (`#verify`) both use it. The token recount uses the same tolerance as signing, because the gateway counts each streamed piece while a recount counts the whole text.
 
 ## Dishonest gateway
 

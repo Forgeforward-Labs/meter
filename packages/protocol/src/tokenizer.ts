@@ -44,7 +44,8 @@ export interface ChatMessageLike {
   content?: unknown
 }
 
-function textOf(content: unknown): string {
+/** The text of a chat message's content: a string, or the text parts of an array. */
+export function textOf(content: unknown): string {
   if (typeof content === 'string') return content
   if (Array.isArray(content)) {
     return content

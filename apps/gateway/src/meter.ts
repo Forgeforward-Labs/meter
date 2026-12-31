@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import type { Keypair } from '@stellar/stellar-sdk'
 import {
   FINISH_PAYMENT_REQUIRED,
   MeterError,
@@ -6,8 +7,13 @@ import {
   costOf,
   countPromptTokens,
   countTokens,
+  hashAnswer,
+  hashPrompt,
+  signReceipt,
   type MeterEvent,
+  type NetworkId,
   type Price,
+  type SignedReceipt,
 } from '@meter/protocol'
 import type { Backend, ChatMessage } from './backends/types'
 import type { SessionManager, SessionRuntime } from './sessions'
@@ -27,6 +33,12 @@ export interface MeterSettings {
   pauseMs: number
   /** demo of a dishonest gateway: report and bill completion tokens inflated by this percentage; 0 = honest */
   overreportPct: number
+}
+
+/** Signs a receipt for every answer with the gateway's payee key. */
+export interface ReceiptSigner {
+  key: Keypair
+  network: NetworkId
 }
 
 /** The completion count a gateway in dishonest mode claims (and bills) for `actual` tokens. */
@@ -77,7 +89,7 @@ export function prepare(rt: SessionRuntime, input: CompletionInput, _s: MeterSet
  * Returns the finish reason.
  */
 export async function* metered(
-  deps: { mgr: SessionManager; store: Store; backend: Backend; log: Logger },
+  deps: { mgr: SessionManager; store: Store; backend: Backend; log: Logger; receipts?: ReceiptSigner | undefined },
   rt: SessionRuntime,
   input: CompletionInput,
   p: Prepared,
@@ -89,6 +101,9 @@ export async function* metered(
   let finish = 'stop'
   // prompt cost given back when the upstream fails before sending anything
   let refunded = 0n
+  // the text actually sent, which the receipt's answerHash covers
+  let answer = ''
+  let receipt: SignedReceipt | undefined
   // What the gateway reports and bills. Equal to `completion` unless the dishonest demo is on.
   const pct = s.overreportPct
   const billed = (c: number) => claimedTokens(c, pct)
@@ -98,6 +113,7 @@ export async function* metered(
     tokens: { prompt: p.promptTokens, completion: billed(completion) },
     final,
     ...(finishReason ? { finishReason } : {}),
+    ...(final && receipt ? { receipt } : {}),
   })
 
   rt.activeStreams++
@@ -174,6 +190,7 @@ export async function* metered(
 
       rt.U += add
       completion += n
+      answer += text
       rt.streamingTokens += n
       yield { type: 'delta', text }
       const b = Math.floor(completion / s.interval)
@@ -188,18 +205,45 @@ export async function* metered(
     rt.activeStreams--
     deps.mgr.persistConsumed(rt)
     deps.mgr.touch(rt)
+    const cost = (p.promptCost - refunded + costOf(billed(completion), p.price.out1k)).toString()
+    const endedAt = Date.now()
+    const r = deps.receipts
+    if (r) {
+      receipt = signReceipt(r.key, {
+        v: 1,
+        gateway: r.key.publicKey(),
+        network: r.network,
+        channel: rt.row.channel,
+        token: rt.row.token,
+        session: rt.id,
+        request: p.requestId,
+        model: input.model,
+        priceIn1k: p.price.in1k.toString(),
+        priceOut1k: p.price.out1k.toString(),
+        promptTokens: p.promptTokens,
+        completionTokens: billed(completion),
+        cost,
+        consumedAfter: rt.U.toString(),
+        promptHash: hashPrompt(input.messages),
+        answerHash: hashAnswer(answer),
+        finish,
+        at: endedAt,
+      })
+    }
+    // stored before the final event carries it to the client
     deps.store.insertRequest({
       id: p.requestId,
       session_id: rt.id,
       model: input.model,
       prompt_tokens: p.promptTokens,
       completion_tokens: billed(completion),
-      cost: (p.promptCost - refunded + costOf(billed(completion), p.price.out1k)).toString(),
+      cost,
       consumed_after: rt.U.toString(),
       signed_after: rt.S.toString(),
       finish_reason: finish,
       started_at: p.startedAt,
-      ended_at: Date.now(),
+      ended_at: endedAt,
+      receipt: receipt ? JSON.stringify(receipt) : null,
     })
     rt.streamingTokens -= p.promptTokens + completion
   }

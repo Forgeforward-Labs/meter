@@ -30,7 +30,9 @@ if (storage.durable === false) {
 const store = new Store(cfg.DB_PATH)
 store.setPrices(models.map((m) => ({ model: m.id, in1k: m.priceIn1k, out1k: m.priceOut1k, backend: m.backend ?? cfg.MODEL_BACKEND })))
 
-const payee = cfg.GATEWAY_PUBLIC_KEY ?? Keypair.random().publicKey()
+// The payee key also signs a receipt for every answer. Local mode without keys gets a throwaway one.
+const signer = cfg.GATEWAY_SECRET_KEY ? Keypair.fromSecret(cfg.GATEWAY_SECRET_KEY) : cfg.GATEWAY_PUBLIC_KEY ? undefined : Keypair.random()
+const payee = cfg.GATEWAY_PUBLIC_KEY ?? signer!.publicKey()
 // The payee needs a trustline to be paid in a classic asset such as USDC: add any that are missing.
 if (cfg.CHANNEL_MODE === 'stellar') {
   for (const asset of cfg.ASSETS.filter((a) => !isNative(a))) {
@@ -53,7 +55,7 @@ const channels =
     : new LocalChannelAdapter(cfg.NETWORK)
 const { default: backend, ...backends } = createBackends(cfg)
 
-const { app, mgr } = createApp({ cfg, models, store, channels, backend, backends, log, payee, storage, ...(rates ? { rates } : {}) })
+const { app, mgr } = createApp({ cfg, models, store, channels, backend, backends, log, payee, storage, ...(rates ? { rates } : {}), ...(signer ? { signer } : {}) })
 
 const sweep = setInterval(() => {
   mgr.closeIdle(cfg.IDLE_CLOSE_MS).catch((e: unknown) => log.error({ err: (e as Error).message }, 'idle sweep failed'))

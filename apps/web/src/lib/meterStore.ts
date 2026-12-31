@@ -11,7 +11,7 @@
 import { useSyncExternalStore } from 'react'
 import OpenAI from 'openai'
 import { Keypair } from '@stellar/stellar-sdk'
-import { FINISH_PAYMENT_REQUIRED, assetOf, fromBaseUnits, isNative, toBaseUnits, type AcceptedAsset, type AssetInfo, type Discovery, type ModelPrice } from '@meter/protocol'
+import { FINISH_PAYMENT_REQUIRED, assetOf, fromBaseUnits, isNative, toBaseUnits, type AcceptedAsset, type AssetInfo, type Discovery, type ModelPrice, type ReceiptBundle } from '@meter/protocol'
 import { MeterClient, OverReportError, acquireAsset, assetHolding, devChannelOpener, friendbot, stellarChannelOpener, type ChannelOpener, type TxSigner } from '@meter/sdk'
 import { randomHex } from './utils'
 import type { GatewayBilling } from './bill'
@@ -60,6 +60,8 @@ export interface Message {
   agent?: string
   /** what the gateway reported for this answer, for the bill (assistant messages) */
   billing?: GatewayBilling
+  /** the gateway's signed receipt for this answer, and whether the client's checks of it passed */
+  receipt?: { bundle: ReceiptBundle; ok: boolean }
 }
 export type LogKind = 'meter' | 'commit' | 'tx' | 'info' | 'warn'
 export interface LogEntry { id: string; at: number; kind: LogKind; text: string; href?: string }
@@ -436,6 +438,13 @@ class MeterStore {
           }
           if (ev.final) this.gatewayU = BigInt(ev.u)
           this.sync()
+        },
+        onReceipt: (bundle, checks) => {
+          const b = this.billing
+          if (!b) return
+          const ok = checks.every((c) => c.ok !== false)
+          this.patchMsg(b.id, { receipt: { bundle, ok } })
+          this.log(ok ? 'info' : 'warn', `Receipt signed by the gateway · ${ok ? 'checks out' : 'does not check out'}`)
         },
         onCommit: (amount) => { this.log('commit', `Signed S = ${amount.toLocaleString()}`); this.sync() },
         onError: (e) => {

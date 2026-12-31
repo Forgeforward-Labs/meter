@@ -7,6 +7,7 @@ import {
   MeterEvent,
   allowedSlack,
   assetOf,
+  auditReceipt,
   costOf,
   countPromptTokens,
   countTokens,
@@ -16,6 +17,8 @@ import {
   type AcceptedAsset,
   type ChatMessageLike,
   type ModelPrice,
+  type ReceiptBundle,
+  type ReceiptCheck,
 } from '@meter/protocol'
 import { DepositExhaustedError, GatewayError, OverReportError } from './errors'
 import { Guard, type GuardConfig } from './guard'
@@ -66,6 +69,11 @@ export interface MeterClientOptions {
   onMeter?: (ev: MeterEvent, ledger: SessionLedger, own: OwnCount) => void
   onCommit?: (amount: bigint, ledger: SessionLedger) => void
   onSettled?: (s: Settled) => void
+  /**
+   * The gateway's signed receipt for an answer, with the answer and prompt it covers and the
+   * client's checks of it (signature, payee, hashes, token counts, arithmetic).
+   */
+  onReceipt?: (bundle: ReceiptBundle, checks: ReceiptCheck[]) => void
   onError?: (e: Error) => void
 }
 
@@ -97,6 +105,8 @@ export class MeterClient {
   ledger: SessionLedger | null = null
   /** Demo switch: when false, the client stops signing (the gateway pauses, then aborts). */
   paying = true
+  /** Every receipt the gateway signed in this client's sessions, with the text it covers. */
+  readonly receipts: ReceiptBundle[] = []
   private readonly f: typeof fetch
   private queue: Promise<void> = Promise.resolve()
   private pendingTarget = 0n
@@ -221,6 +231,17 @@ export class MeterClient {
     this.background(claimedU)
   }
 
+  /** Check the receipt on a final meter event against what this client sent and received. */
+  private onReceipt(ev: MeterEvent, answer: string, messages: ChatMessageLike[]): void {
+    if (!ev.final || !ev.receipt) return
+    const bundle: ReceiptBundle = { ...ev.receipt, answer, messages: messages.map((m) => ({ role: m.role, content: m.content })), gatewayUrl: this.gatewayUrl }
+    const checks = auditReceipt(bundle, { payee: this.discovery?.payee })
+    this.receipts.push(bundle)
+    this.o.onReceipt?.(bundle, checks)
+    const bad = checks.filter((c) => c.ok === false)
+    if (bad.length) this.o.onError?.(new Error(`receipt ${ev.receipt.receipt.request} failed: ${bad.map((c) => c.label).join(', ')}`))
+  }
+
   /**
    * fetch wrapper: pass as `fetch` to the OpenAI SDK (SDK-2). Only chat completions on
    * this client's gateway are metered and paid; any other request goes out untouched,
@@ -269,7 +290,11 @@ export class MeterClient {
       const completion = countTokens(json.choices?.[0]?.message?.content ?? '')
       l.U = ownU(completion)
       l.completionTokens += completion
-      if (json.meter) this.onMeterEvent(MeterEvent.parse(json.meter), completion, l.U, out1k, promptTokens)
+      if (json.meter) {
+        const ev = MeterEvent.parse(json.meter)
+        this.onMeterEvent(ev, completion, l.U, out1k, promptTokens)
+        this.onReceipt(ev, json.choices?.[0]?.message?.content ?? '', req.messages)
+      }
       const { meter: _drop, ...rest } = json
       void _drop
       return new Response(JSON.stringify(rest), { status: res.status, headers: res.headers })
@@ -277,6 +302,7 @@ export class MeterClient {
 
     // Streaming: count every delta, verify each meter event, strip meter events so the OpenAI SDK sees plain chunks.
     let completion = 0
+    let answer = ''
     let buf = ''
     const dec = new TextDecoder()
     const enc = new TextEncoder()
@@ -297,6 +323,7 @@ export class MeterClient {
           l.U = BigInt(ev.u) > l.S ? BigInt(ev.u) : l.S
           l.promptTokens -= promptTokens
         }
+        this.onReceipt(ev, answer, req.messages)
         return
       }
       if (payload && payload !== '[DONE]') {
@@ -305,6 +332,7 @@ export class MeterClient {
         if (text) {
           const n = countTokens(text)
           completion += n
+          answer += text
           l.completionTokens += n
           l.U = ownU(completion)
         }

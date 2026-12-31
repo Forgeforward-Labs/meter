@@ -111,6 +111,63 @@ export const CloseResponse = z.object({
 })
 export type CloseResponse = z.infer<typeof CloseResponse>
 
+const Hex32 = z.string().regex(/^[0-9a-f]{64}$/, 'must be 32 bytes hex')
+
+/**
+ * What the gateway charged for one answer, signed with its payee key (the key of the
+ * Stellar account it announces at /.well-known/meter and that channels pay out to).
+ *
+ * The receipt names the prompt and the answer only by their hashes, so it can be shared
+ * without the conversation. Whoever has the text can recount the tokens and redo the
+ * arithmetic. A receipt proves what the gateway claimed and that it cannot later deny it;
+ * whether the claim was fair is what the recount shows.
+ */
+export const Receipt = z.object({
+  v: z.literal(1),
+  /** the signer: the gateway's payee account (G…) */
+  gateway: z.string(),
+  network: NetworkId,
+  channel: z.string(),
+  /** the token contract the channel holds */
+  token: z.string(),
+  session: z.string(),
+  request: z.string(),
+  model: z.string(),
+  /** this session's prices, base units per 1,000 tokens */
+  priceIn1k: Amount,
+  priceOut1k: Amount,
+  promptTokens: z.number().int().nonnegative(),
+  completionTokens: z.number().int().nonnegative(),
+  /** what this answer added to the session's running total */
+  cost: Amount,
+  /** the session's running total (U) after this answer */
+  consumedAfter: Amount,
+  /** sha256 of the prompt as `hashPrompt` writes it */
+  promptHash: Hex32,
+  /** sha256 of the answer text the gateway sent */
+  answerHash: Hex32,
+  finish: z.string(),
+  /** when the answer ended, ms since the epoch */
+  at: z.number().int(),
+})
+export type Receipt = z.infer<typeof Receipt>
+
+export const SignedReceipt = z.object({
+  receipt: Receipt,
+  /** ed25519 signature over receiptBytes(receipt), 64 bytes hex */
+  signature: z.string().regex(/^[0-9a-f]{128}$/i, 'signature must be 64 bytes hex'),
+})
+export type SignedReceipt = z.infer<typeof SignedReceipt>
+
+/** A receipt plus, optionally, the text it covers: what the verify page takes and the console downloads. */
+export const ReceiptBundle = SignedReceipt.extend({
+  answer: z.string().optional(),
+  messages: z.array(z.object({ role: z.string(), content: z.unknown().optional() }).passthrough()).optional(),
+  /** where the receipt came from, to look up the payee */
+  gatewayUrl: z.string().optional(),
+})
+export type ReceiptBundle = z.infer<typeof ReceiptBundle>
+
 /** SSE `event: meter` payload */
 export const MeterEvent = z.object({
   /** session cumulative consumed after the tokens delivered so far */
@@ -122,6 +179,8 @@ export const MeterEvent = z.object({
   final: z.boolean(),
   /** on the final event: why the response ended */
   finishReason: z.string().optional(),
+  /** on the final event: the gateway's signed receipt for this answer */
+  receipt: SignedReceipt.optional(),
 })
 export type MeterEvent = z.infer<typeof MeterEvent>
 

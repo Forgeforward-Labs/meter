@@ -15,6 +15,7 @@ import {
   type AcceptedAsset,
   type Discovery,
 } from '@meter/protocol'
+import type { Keypair } from '@stellar/stellar-sdk'
 import type { RateSource } from './rates'
 import { providerStatus, type Config, type ModelConfig } from './config'
 import type { Backend } from './backends/types'
@@ -46,6 +47,8 @@ export interface AppDeps {
   storage?: StorageCheck
   /** exchange rates for ASSETS after the first; without one only the pricing asset is offered */
   rates?: RateSource
+  /** the payee's key: signs a receipt for every answer. Without it (or if it is not the payee's) no receipts. */
+  signer?: Keypair
 }
 
 const ChatRequest = z
@@ -92,6 +95,9 @@ export function createApp(d: AppDeps) {
     pauseMs: cfg.PAUSE_TIMEOUT_MS,
     overreportPct: cfg.DISHONEST_OVERREPORT_PCT,
   }
+  // Receipts are signed by the payee key only, so anyone can check them against discovery's payee.
+  const receipts = d.signer && d.signer.publicKey() === d.payee ? { key: d.signer, network: cfg.NETWORK } : undefined
+  if (d.signer && !receipts) log.warn('GATEWAY_SECRET_KEY is not the payee key: answers will carry no receipts')
   /**
    * Every asset channels may hold, with this moment's prices in it: the pricing asset as
    * configured, the others converted at the live exchange rate (rounded up). Built per
@@ -214,6 +220,21 @@ export function createApp(d: AppDeps) {
         window: rt.W.toString(),
         prices: Object.fromEntries([...rt.prices].map(([id, p]) => [id, { in1k: p.in1k.toString(), out1k: p.out1k.toString() }])),
       })
+    } catch (e) {
+      return fail(c, e, log)
+    }
+  })
+
+  // Receipts name the conversation only by hashes, so they are public to whoever has the id.
+  app.get('/v1/receipts/:id', (c) => {
+    const r = d.store.receipt(c.req.param('id'))
+    if (!r) return c.json({ error: { code: 'receipt_not_found', message: 'no receipt for this request' } }, 404)
+    return c.json(JSON.parse(r) as unknown)
+  })
+  app.get('/v1/sessions/:id/receipts', (c) => {
+    try {
+      const id = mgr.get(c.req.param('id')).id
+      return c.json({ receipts: d.store.sessionReceipts(id).map((r) => JSON.parse(r) as unknown) })
     } catch (e) {
       return fail(c, e, log)
     }
@@ -406,7 +427,7 @@ export function createApp(d: AppDeps) {
       const p = prepare(rt, input, settings)
       mgr.touch(rt)
       const created = Math.floor(Date.now() / 1000)
-      const deps = { mgr, store: d.store, backend: modelBackend(model), log }
+      const deps = { mgr, store: d.store, backend: modelBackend(model), log, receipts }
 
       if (!req.stream) {
         // Non-streaming: the client cannot sign mid-response, so generation stops at the window.
