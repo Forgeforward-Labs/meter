@@ -85,20 +85,23 @@ In the console, open a channel: with **Connect wallet** your own wallet signs th
 ```bash
 pnpm testnet:setup   # Friendbot-funds a gateway and an agent account, installs the pinned wasm, writes .env
 pnpm e2e:testnet     # deploy a channel with 2 XLM, 3 metered completions, close, check balances on-chain; then open and close an unused channel and check the full refund, then run a channel against the gateway in dishonest mode and check only the honest amount settles
-pnpm e2e:usdc        # the same with Circle's test USDC: throwaway payee and funder, the funder buys 2 USDC with Friendbot XLM, 2 metered completions, close, USDC balances checked on-chain
+pnpm e2e:usdc        # a gateway set up like the hosted one (XLM and USDC, priced in USDC), with throwaway accounts: a funder buys 2 USDC with Friendbot XLM, 2 metered completions, close, USDC balances checked on-chain; then a second funder pays in XLM at the live rate; every signed receipt checked
 pnpm demo:crash      # kill the gateway with SIGKILL mid-answer, restart it on the same database, carry on, close and check the payout
 ```
 
 `pnpm demo:crash` runs the gateway as its own process with a fresh database. It streams a long answer, kills the gateway once a few commitments are acknowledged, then shows what was on disk (the last signed `S` and its signature), restarts the gateway, asks one more question on the same channel and closes. The gateway can lose at most the tokens it sent past the last signature (never more than one credit window); the agent pays only what it signed. A run from Dec 26, 2026: killed at S = 1990 with 2150 delivered, resumed at S = 1990, closed for 3125 base units with 1.9996875 XLM refunded ([close](https://stellar.expert/explorer/testnet/tx/d57af480860d2aa2a785815772f894ff5c6a8a7d03266328e3b6fa2ab0c87d4c)).
 
-A run from Dec 23, 2026 (3 completions, 4395 base units consumed and paid, 1.9995605 XLM refunded):
+A run from Jan 1, 2027 (3 completions, 4395 base units consumed and paid, 1.9995605 XLM refunded; 10/10 checks passed):
 
 | | |
 |---|---|
 | Channel wasm | `706e70a3024f7223d61c7206dffb9d154c024baf826e0ce1babce4ed911f7091` |
-| Channel contract | [CCTPQVUM…UMFD](https://stellar.expert/explorer/testnet/contract/CCTPQVUMSC7K437FQJMQD2LQPZ77A5ZLIKL5X2ZSFZ6T7GYNZ3J3UMFD) |
-| Deploy with deposit | [d95ed3d6…](https://stellar.expert/explorer/testnet/tx/d95ed3d63a69b675fea3dbcb5bdd9e9a25bc401c2c0afa0466c6a1bf7e8dafd2) |
-| Close and refund | [ae62795c…](https://stellar.expert/explorer/testnet/tx/ae62795c07ba285369229e849e10073a0f74de05d29973483be885178ab92496) |
+| Channel contract | [CBSRMRIK…CQQE](https://stellar.expert/explorer/testnet/contract/CBSRMRIK2YEWNZYP36RAKO6FDKWCHGBJIDHEYJFT7TLXBAXODRWNCQQE) |
+| Deploy with deposit | [8bac7790…](https://stellar.expert/explorer/testnet/tx/8bac7790587b9f09ead74439415ad2b0c95278d6d8241b8a11c4a50cfcb3294c) |
+| Close and refund | [e6bafef8…](https://stellar.expert/explorer/testnet/tx/e6bafef83732d9671be1a36a1d62106b2473cc4d9ad116713bf6097cf1457876) |
+| Unused channel, closed with the whole deposit refunded | [d7aafe46…](https://stellar.expert/explorer/testnet/tx/d7aafe463790999f172bf91e24ce1f4491d777cb26fd3c11e372e6cf04eafa02) |
+| Dishonest gateway (claimed 80 tokens, client counted 64): settles only what was signed | [5325165d…](https://stellar.expert/explorer/testnet/tx/5325165d65d431f9bd678f12307950cff87cb02c86eb6f82c9060bd9733da8ab) |
+| Funder recovers a channel the gateway never closes | [8a72c32f…](https://stellar.expert/explorer/testnet/tx/8a72c32fc8d5fb52a61ab69a49a8cd5eaca4d857430fb9bb7a08a095ab2ad962) start · [8f46ad21…](https://stellar.expert/explorer/testnet/tx/8f46ad2179227cb8bb8053435f552dda0463f1c6d23ddf698628241e9e7310e2) refund |
 
 ## Host it
 
@@ -177,20 +180,14 @@ For Claude on your own machine you can skip the key: run `ant auth login` (ant C
 
 In the console, pick an **agent** (Assistant, Coder, Tutor, Stellar guide: each a system prompt and a preferred model), a **provider** (Ollama, OpenRouter, Claude or Demo; only the ones the gateway has switched on are listed), a **model** from that provider, and the **reply language**. A first visit starts on the gateway's first OpenRouter model when it has one. The language is stated as a rule in the system prompt, which keeps small models such as qwen2.5:0.5b from drifting into Chinese. For the self-hosted 0.5B model, the Assistant and Stellar guide prompts include reference answers to their starter questions and the selected model's live price; questions you type yourself get the model's own answer. The system prompt is sent with every request, so it is metered as prompt tokens like the rest.
 
-A USDC run from Dec 29, 2026 (`pnpm e2e:usdc`, 170 tokens, 0.0003145 USDC paid, 1.9996855 USDC refunded):
+Both assets on one gateway, Jan 1, 2027 (`pnpm e2e:usdc`: `ASSETS=XLM,USDC`, priced in USDC as hosted, demo model, throwaway accounts; every answer's signed receipt checked; 12/12 checks passed). The XLM session's prices come from the live rate, 1 USDC = 8.6008374 XLM on the testnet exchange:
 
-| | |
-|---|---|
-| Funder gets 2 USDC (trustline + path payment from XLM) | [2e60452a…](https://stellar.expert/explorer/testnet/tx/2e60452aa855993b77fb56f4fd6a3f87b6c3e815c4e4ece588ed79b56bab1383) |
-| Deploy with the USDC deposit | [800a9678…](https://stellar.expert/explorer/testnet/tx/800a967811a34bbbe94427b2f7f875a3a2d908df61aa3485d0a367b54bc5351f) |
-| Close and refund in USDC | [e03178d0…](https://stellar.expert/explorer/testnet/tx/e03178d0a72464e79f29d325678865d7e4663ec5f315f71d8b5f398fd5a9d21e) |
-
-Both assets on one gateway, Dec 29, 2026 (`ASSETS=XLM,USDC ASSET=XLM`, priced in XLM, demo model, the same question in each; rate 1 XLM = 0.1100852 USDC from the testnet exchange):
-
-| Session | Prices per 1k (prompt · completion) | Paid | Refunded | Close |
+| Session | Prices per 1k (prompt · completion) | Paid | Refunded | Transactions |
 |---|---|---|---|---|
-| USDC, 1 USDC deposit | 0.0000551 · 0.0002202 USDC | 0.0000587 USDC | 0.9999413 USDC | [021c9043…](https://stellar.expert/explorer/testnet/tx/021c90432f1bf550b694f22cd35a57657ec5a7a11bf78e01e196e872fdcdf3a0) |
-| XLM, 2 XLM deposit | 0.0005 · 0.002 XLM | 0.000531 XLM | 1.999469 XLM | [3c2d3320…](https://stellar.expert/explorer/testnet/tx/3c2d332023dcd7b4e92348596e4e7d4443a01521d7ff0fa4de0837353fbdbbcb) |
+| USDC, 2 USDC deposit, 2 answers | 0.0005 · 0.002 USDC | 0.0003145 USDC | 1.9996855 USDC | funding [77c409d1…](https://stellar.expert/explorer/testnet/tx/77c409d191a67e2a8ee51913ad6f8326820d54ff5572d1ce59ac44bb5e4f816f) · deploy [96e68819…](https://stellar.expert/explorer/testnet/tx/96e68819fa6cdf564faffaa14294ea4f2306a332b65820d3b5f270d5c4ef3392) · close [21e28cdf…](https://stellar.expert/explorer/testnet/tx/21e28cdf0c2d82970aa380dfb78b516670c71d5a690262b8e5607e8bced0afc2) |
+| XLM, 8.6008375 XLM deposit, 1 answer | 0.0043005 · 0.0172017 XLM | 0.0017289 XLM | 8.5991086 XLM | deploy [1c473734…](https://stellar.expert/explorer/testnet/tx/1c47373407adfa70a308b44a80b02168e69334ff17397beaeba52f29acc87915) · close [6360ff9f…](https://stellar.expert/explorer/testnet/tx/6360ff9f901bba7fd40e3d3a3c1f4299fbcadc67a6177ba247edc8989648b88f) |
+
+The funding transaction is the funder's own (a USDC trustline and a path payment from XLM), not part of the session.
 
 ## What is mocked or unfinished
 

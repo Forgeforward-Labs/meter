@@ -1,7 +1,8 @@
 /**
- * A USDC channel end to end on Stellar testnet (pnpm e2e:usdc): a gateway billing in
- * Circle's test USDC, a funder that starts with only Friendbot XLM, 2 streamed completions,
- * close, and the USDC balances checked on-chain.
+ * USDC and XLM channels end to end on Stellar testnet (pnpm e2e:usdc), against a gateway set up
+ * like the hosted one: ASSETS=XLM,USDC, priced in USDC. One funder starts with only Friendbot
+ * XLM and pays in USDC: 2 streamed completions, close, and the USDC balances checked on-chain.
+ * A second funder pays in XLM at the live exchange rate. Every answer's signed receipt is checked.
  *
  * Both accounts are throwaway: the payee gets a USDC trustline, the funder adds one and buys
  * its deposit with XLM on the testnet exchange (one classic transaction). Then the session is
@@ -14,8 +15,8 @@ import { join } from 'node:path'
 import OpenAI from 'openai'
 import { Account, Address, Contract, Keypair, TransactionBuilder, rpc, scValToNative } from '@stellar/stellar-sdk'
 import { getChannelState } from '@stellar/mpp/channel/server'
-import { ConfigSchema, DEFAULT_MODELS, MockBackend, StellarChannelAdapter, Store, createApp, createLogger } from '@meter/gateway'
-import { NETWORK_PASSPHRASE, fromBaseUnits, loadTokenizer, type Discovery } from '@meter/protocol'
+import { ConfigSchema, DEFAULT_MODELS, LiveRates, MockBackend, StellarChannelAdapter, Store, createApp, createLogger } from '@meter/gateway'
+import { NETWORK_PASSPHRASE, fromBaseUnits, loadTokenizer, rateText, type Discovery, type ReceiptCheck } from '@meter/protocol'
 import { DEFAULT_RPC, MeterClient, acquireAsset, assetHolding, friendbot, stellarChannelOpener, withRetry } from '@meter/sdk'
 import { explorer, readEnv } from './env'
 
@@ -27,7 +28,9 @@ const payee = Keypair.random()
 const funder = Keypair.random()
 const cfg = ConfigSchema.parse({
   ...env,
-  ASSET: 'USDC',
+  // as hosted: both accepted, prices in USDC (the default when USDC is listed)
+  ASSET: '',
+  ASSETS: 'XLM,USDC',
   TOKEN_CONTRACT: '',
   CHANNEL_MODE: 'stellar',
   GATEWAY_PUBLIC_KEY: payee.publicKey(),
@@ -69,7 +72,9 @@ check('funder holds the deposit in USDC after one funding transaction', held.tru
 
 const channels = new StellarChannelAdapter({ network: cfg.NETWORK, rpcUrl, gatewaySecret: payee.secret(), wasmHash: cfg.CHANNEL_WASM_HASH ?? null })
 const store = new Store(cfg.DB_PATH)
-const { app } = createApp({ cfg, models: DEFAULT_MODELS, store, channels, backend: new MockBackend(cfg.MOCK_TOKEN_MS), log: createLogger('warn'), payee: payee.publicKey() })
+const rates = new LiveRates({ pricing: cfg.ASSET, accepted: cfg.ASSETS.slice(1), network: cfg.NETWORK, maxAgeMs: cfg.RATE_MAX_AGE_MS })
+await rates.refresh()
+const { app } = createApp({ cfg, models: DEFAULT_MODELS, store, channels, backend: new MockBackend(cfg.MOCK_TOKEN_MS), log: createLogger('warn'), payee: payee.publicKey(), rates, signer: payee })
 const GW = 'http://meter.local'
 const inproc = (async (input: RequestInfo | URL, init?: RequestInit) => app.fetch(new Request(input, init))) as typeof fetch
 
@@ -78,12 +83,14 @@ check('discovery announces USDC and its contract', discovery.asset?.code === 'US
 
 const fundBefore = await usdcBalance(funder.publicKey())
 const errors: Error[] = []
+const receipts: ReceiptCheck[][] = []
 const meter = new MeterClient({
   gatewayUrl: GW,
   fetch: inproc,
   opener: stellarChannelOpener({ funder, network: cfg.NETWORK, rpcUrl, refundWaitingPeriod: 17_280 }),
   guard: { budget: DEPOSIT, maxPriceOut1k: 50_000n, payees: [payee.publicKey()] },
   onError: (e) => errors.push(e),
+  onReceipt: (_b, c) => receipts.push(c),
 })
 const l = await meter.openSession({ deposit: DEPOSIT })
 console.log(`deploy  ${explorer('tx', l.deployTx)}`)
@@ -108,6 +115,37 @@ check('the rest of the deposit came back to the funder in USDC', fundAfter === f
 check('the channel is empty', closed.balance === 0n)
 check('no client errors', errors.length === 0)
 console.log(`paid ${fromBaseUnits(l.S)} USDC for ${l.promptTokens + l.completionTokens} tokens, refunded ${fromBaseUnits(settled.refunded)} USDC`)
+
+// The same gateway, paid in XLM at the live rate.
+const xlm = discovery.assets?.find((a) => a.code === 'XLM')
+check('discovery offers XLM at a live rate', !!xlm?.available && !!xlm.rate)
+if (xlm?.rate) console.log(`rate    1 USDC = ${rateText(xlm.rate)} XLM`)
+const funder2 = Keypair.random()
+await friendbot(funder2.publicKey())
+const D2 = BigInt(xlm!.minDeposit)
+const meter2 = new MeterClient({
+  gatewayUrl: GW,
+  fetch: inproc,
+  opener: stellarChannelOpener({ funder: funder2, network: cfg.NETWORK, rpcUrl, refundWaitingPeriod: 17_280 }),
+  guard: { budget: D2, maxPriceOut1k: BigInt(xlm!.models[0]!.priceOut1k), maxPriceIn1k: BigInt(xlm!.models[0]!.priceIn1k) * 2n, payees: [payee.publicKey()] },
+  onError: (e) => errors.push(e),
+  onReceipt: (_b, c) => receipts.push(c),
+})
+const l2 = await meter2.openSession({ deposit: D2, asset: 'XLM' })
+console.log(`deploy  ${explorer('tx', l2.deployTx)} (XLM, ${fromBaseUnits(D2)} XLM)`)
+const ai2 = new OpenAI({ baseURL: meter2.baseURL, apiKey: 'none', fetch: meter2.fetch, maxRetries: 0 })
+const s2 = await ai2.chat.completions.create({ model: DEFAULT_MODELS[0]!.id, stream: true, messages: [{ role: 'user', content: 'What is a payment channel?' }] })
+for await (const chunk of s2) void chunk
+const settled2 = await meter2.closeSession()
+console.log(`close   ${explorer('tx', settled2.txHash ?? 'none')}`)
+const closed2 = await getChannelState({ channel: l2.channel, network: cfg.NETWORK, rpcUrl })
+check('the XLM channel holds the XLM token', closed2.token !== cfg.TOKEN_CONTRACT)
+check('the XLM close paid what the client signed and refunded the rest', settled2.paid === l2.S && settled2.refunded === D2 - l2.S && closed2.balance === 0n)
+console.log(`paid ${fromBaseUnits(l2.S)} XLM, refunded ${fromBaseUnits(settled2.refunded)} XLM`)
+
+check('every answer had a signed receipt that checks out', receipts.length === 3 && receipts.every((c) => c.every((x) => x.ok === true)))
+check('no client errors (after XLM)', errors.length === 0)
+rates.stop()
 
 store.close()
 const failed = results.filter(([, ok]) => !ok)
